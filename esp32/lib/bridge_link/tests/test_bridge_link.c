@@ -360,7 +360,8 @@ static bool one_or_two_bits(unsigned m)
 /* Feeds `fresh` copies of `good` (`length` bytes, then "\n") with every
  * single bit and every pair of bits flipped. A BridgeLink is a plain value,
  * so the intact start of the line is fed once and the link copied from
- * there, rather than fed again for every flip. */
+ * there, rather than fed again for every flip. The "\n" is never flipped:
+ * that joins two lines, which is not a 2-bit error in one codeword. */
 static void feed_every_one_and_two_bit_flip(const BridgeLink *fresh, const char *good,
                                             size_t length)
 {

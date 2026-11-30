@@ -157,6 +157,8 @@ The buttons are in the blue PlatformIO bar at the bottom of VS Code:
 | → | Upload to the board | Upload |
 | 🔌 | Serial monitor (115200) | Serial Monitor |
 
+**Flash both boards from the same commit.** If the line protocol changed (as when the checksum moved from hex to `0`–`?` in #32), a board on the old firmware drops every line from a board on the new one: `BOOT` is resent forever and the STM32's outbox fills.
+
 If the upload fails with "no serial port" or "failed to connect":
 - Use a USB **data** cable; some cables only charge.
 - Hold the **BOOT** button, press and release **RST**, then release **BOOT**. Then upload again.

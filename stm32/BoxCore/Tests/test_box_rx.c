@@ -175,14 +175,14 @@ static void seal(char *line, const char *body)
     sprintf(line, "%s*%c%c", body, (char)(0x30u + (crc >> 4)), (char)(0x30u + (crc & 0x0Fu)));
 }
 
-/* Watches the ACKs read from one line, `good`, intact and then in copies
- * garbled on the wire. Any ACK read from a garbled copy is an escape: one
- * or two flipped bits always make it another line. */
+/* Watches what the reader takes from one line, `good`, intact and then in
+ * copies garbled on the wire. An ACK, or any line kept, from a garbled copy
+ * is an escape: one or two flipped bits always make it another line. */
 typedef struct {
     const char *good;
     bool garbled;    /* the copies being fed are garbled */
     long reads;      /* ACKs read from the intact line */
-    long escapes;    /* ACKs read from garbled copies */
+    long escapes;    /* ACKs read, or lines kept, from garbled copies */
     long unread;     /* intact lines that were not read */
 } FlipWatch;
 
@@ -194,6 +194,15 @@ static void watch_ack(void *context, uint32_t seq)
     } else if (watch->escapes++ < 5) {
         printf("    \"%s\" with one or two bits flipped: read as ACK %lu\n",
                watch->good, (unsigned long)seq);
+    }
+}
+
+static void watch_line(void *context, const char *line)
+{
+    FlipWatch *watch = context;
+    if (watch->garbled && strcmp(line, watch->good) != 0 && watch->escapes++ < 5) {
+        printf("    \"%s\" with one or two bits flipped: kept as \"%s\"\n",
+               watch->good, line);
     }
 }
 
@@ -216,7 +225,8 @@ static bool one_or_two_bits(unsigned m)
 /* Feeds `fresh` copies of `good` (`length` bytes, then "\n") with every
  * single bit and every pair of bits flipped. A BoxRx is a plain value, so
  * the intact start of the line is fed once and the reader copied from
- * there, rather than fed again for every flip. */
+ * there, rather than fed again for every flip. The "\n" is never flipped:
+ * that joins two lines, which is not a 2-bit error in one codeword. */
 static void feed_every_one_and_two_bit_flip(const BoxRx *fresh, const char *good, size_t length)
 {
     BoxRx before = *fresh;   /* fed good[0] to good[i - 1] */
@@ -260,9 +270,11 @@ static void feed_every_one_and_two_bit_flip(const BoxRx *fresh, const char *good
  * the check characters keep that: a flip in one changes exactly one bit
  * of the value, or leaves the set "0" to "?" (issue #32). So no ACK the
  * ESP32 sends, with one or two bits flipped on the wire, is read as an
- * ACK: those for BOOT and every Event the Box is likely to number (0 to
- * 1000), and the longest. (The ESP32's reader has the same test for the
- * lines the STM32 sends, in test_bridge_link.c.) */
+ * ACK or kept as any line at all: those for BOOT and every Event the Box
+ * is likely to number (0 to 1000), and the longest. (The ESP32's reader
+ * has the same test for the lines the STM32 sends, in test_bridge_link.c;
+ * there a flip that makes a "\n" now and then leaves a tail with its own
+ * right checksum, so that test counts lines read, not lines kept.) */
 static void test_no_ack_line_with_one_or_two_flipped_bits_is_read_as_another_line(void)
 {
     FlipWatch watch;
@@ -287,6 +299,7 @@ static void test_no_ack_line_with_one_or_two_flipped_bits_is_read_as_another_lin
         memset(&outputs, 0, sizeof outputs);
         outputs.context = &watch;
         outputs.on_ack = watch_ack;
+        outputs.on_line = watch_line;
         box_rx_init(&fresh, outputs);
         watch.good = line;
 

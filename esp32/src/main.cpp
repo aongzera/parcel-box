@@ -31,10 +31,12 @@
  *   # WiFi connected / # WiFi disconnected
  *
  * A UART receive error on the STM32 link drops every line from the STM32
- * until it has been quiet for STM32_QUIET_MS, and the checksum catches the
- * garbling a UART can't see (8N1 has no parity), so a lost digit or a
- * flipped bit can't turn EVT,12 into EVT,1 or EVT,92. The STM32 resends
- * what matters.
+ * until it has been quiet for STM32_QUIET_MS: that is what catches most
+ * lost bytes (a lost byte usually raises a framing or overrun error). The
+ * checksum catches the flipped bits a UART can't see (8N1 has no parity):
+ * one or two can't turn EVT,12 into EVT,92. It does not promise to catch
+ * a lost byte on its own: "EVT,90,DELIVERED" and "EVT,9,DELIVERED" have
+ * the same CRC. The STM32 resends what matters.
  *
  * WiFi and NTP start in setup() without waiting for either, and reconnect
  * by themselves. The ACKs never wait for them: bridge_link ACKs each EVT
