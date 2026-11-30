@@ -7,7 +7,7 @@ This is the one-stop briefing for teammates and AI agents: what the Box is, how 
 Related docs:
 - [Spec (aongzera/parcel-box#1)](https://github.com/aongzera/parcel-box/issues/1): the full user stories and implementation decisions
 - [ADR 0001](docs/adr/0001-stm32-owns-box-state.md): the STM32 owns all Box state
-- [ADR 0002](docs/adr/0002-firebase-over-netpie.md): Firebase, not NETPIE
+- [ADR 0003](docs/adr/0003-netpie-over-firebase.md): NETPIE, not Firebase (it replaced [ADR 0002](docs/adr/0002-firebase-over-netpie.md))
 - [AGENTS.md](AGENTS.md): agent setup and CI rules
 
 ---
@@ -97,11 +97,12 @@ The Box keeps detecting Lid cycles and beeping locally. Events are queued and de
                          │ WiFi
           ┌──────────────┴──────────────┐
           ▼                             ▼
- Firebase Realtime DB             Telegram Bot API
- (Box status + Event log)         (Alerts to the team group)
+ NETPIE 2020 (MQTT)               Telegram Bot API
+ Device Shadow: Box status +      (Alerts to the team group)
+ recent Events
           │
           ▼
- Dashboard (static page on Firebase Hosting, live, read-only)
+ Dashboard (NETPIE Freeboard, live, read-only)
 ```
 
 ### Who owns what (ADR 0001)
@@ -110,14 +111,15 @@ The Box keeps detecting Lid cycles and beeping locally. Events are queued and de
   - the **Box logic core**: pure C with no HAL, and tested on a PC;
   - an **Event sender**: sequence numbers, an outbox, resend until ACK;
   - a thin **hardware adapter**: the only code that touches HAL.
-- **The ESP32 is only a messenger.** It has no Box logic. It parses lines, replies ACK, ignores duplicates, stamps times (NTP), queues Events while offline, and writes to Firebase and Telegram.
+- **The ESP32 is only a messenger.** It has no Box logic. It parses lines, replies ACK, ignores duplicates, stamps times (NTP), queues Events while offline, and writes to NETPIE and Telegram.
 - Don't move logic to the ESP32 just because it is more powerful. That breaks the course requirement, and the Box would stop working without WiFi.
 
 ### UART protocol (the contract between the boards)
 
 - 115200 baud, 8N1, ASCII, one message per line ending in a newline. Fields are comma-separated, and unknown lines are ignored. (`BOOT` is not an unknown line: the ESP32 must handle it, see below.)
-- **Every line, both ways, ends in a checksum:** `<message>*HH`, written like NMEA's, where `HH` is the CRC-8 of every byte of the message (everything before the `*`) as two uppercase hex digits. The CRC-8 is the polynomial **0x1D** (x⁸ + x⁴ + x³ + x² + 1), initial value **0x00**, most significant bit first, no reflection and no final XOR (its check value, for `123456789`, is 0x37). For example `BOOT*B6`, `ACK,0*73`, `EVT,1,DELIVERED*4E`. A line with no checksum, or a wrong one, is dropped whole, like a garbled line: no ACK, so an `EVT` or `BOOT` is simply resent 1 s later. Either board also reads lowercase hex. The table below shows the messages without their checksums.
-- Why: 8N1 has no parity bit, so a flipped bit or a lost byte can turn one valid line into another. One flipped bit turns `EVT,12,...` into `EVT,92,...` (`1` is 0x31, `9` is 0x39); the ESP32 would accept 92, and its duplicate check (below) would then silently drop the real Events 13 to 92. Why a CRC and not NMEA's XOR: an XOR misses the same bit flipped in two different bytes. Why 0x1D: it is a primitive polynomial, so its CRC only repeats after 255 bits, and the longest message (`EVT,4294967295,OPENED_OCCUPIED`, 240 bits, 248 with its 8-bit CRC) is shorter than that. So one flipped bit is always caught, and so are two flipped bits inside the message. The hex digits weaken this a little: one flipped bit in a check character can change the checksum's value by more than one bit (`D` and `E` are one bit apart as characters, 0xD and 0xE are two), so a few pairs of one message bit plus one hex-digit bit still get through. The only such pair that could raise an Event number, and so fool the duplicate check, needs a seq of 100,000,000 or more. The tests flip every pair of bits in the longest line of each kind (`EVT,4294967295,OPENED_OCCUPIED`, `STS,OCCUPIED,LID_CLOSED`, `BOOT`, `ACK,4294967295`, checksum included), and every message bit with every hex-digit bit of the Events 1 to 1000 with each outcome. Issue #32 will write the checksum so that a flipped bit in a check character is one flipped bit of its value, and then every 2-bit error is caught.
+- **Every line, both ways, ends in a checksum:** `<message>*cc`, written like NMEA's, where `cc` is the CRC-8 of every byte of the message (everything before the `*`) in two check characters: the high half of the CRC, then the low half, each written as the character 0x30 + its value. So 0 to 9 are `0` to `9`, and 10 to 15 are `:` `;` `<` `=` `>` `?`. This is not hex. The CRC-8 is the polynomial **0x1D** (x⁸ + x⁴ + x³ + x² + 1), initial value **0x00**, most significant bit first, no reflection and no final XOR (its check value, for `123456789`, is 0x37). For example `BOOT*;6` (0xB6), `ACK,0*73`, `EVT,1,DELIVERED*4>` (0x4E). A line with no checksum, a wrong one, or any other character in it (hex `A` to `F` and `a` to `f` included) is dropped whole, like a garbled line: no ACK, so an `EVT` or `BOOT` is simply resent 1 s later. So both boards must be reflashed together: one still on the old hex firmware drops every line from one on the new firmware, `BOOT` is resent forever and the outbox fills. The table below shows the messages without their checksums.
+- Why: 8N1 has no parity bit, so a flipped bit or a lost byte can turn one valid line into another (the checksum is for the flipped bits; lost bytes are mostly caught by the UART's error flags, see below). One flipped bit turns `EVT,12,...` into `EVT,92,...` (`1` is 0x31, `9` is 0x39); the ESP32 would accept 92, and its duplicate check (below) would then silently drop the real Events 13 to 92. Why a CRC and not NMEA's XOR: an XOR misses the same bit flipped in two different bytes. Why 0x1D: it is a primitive polynomial, so its CRC only repeats after 255 bits, and the longest message (`EVT,4294967295,OPENED_OCCUPIED`, 240 bits, 248 with its 8-bit CRC) is shorter than that. So the CRC catches any one or two flipped bits in the message and the CRC together. Why 0x30 + value and not hex: a flipped bit in a check character must be one flipped bit of the CRC, or the guarantee is lost. In hex it isn't: `D` and `E` are one bit apart as characters, but 0xD and 0xE are two, so a few lines with one message bit and one hex-digit bit flipped got through (issue #32). With 0x30 + value, bits 0 to 3 of a check character are the value itself, and a flip in bits 4 to 7 takes it outside `0` to `?`, so the line is dropped.
+- **What the checksum catches:** any line with **one or two flipped bits**, anywhere in it (message, `*` or checksum), is never read as another line. So is any run of up to 8 damaged bits inside the message. Worse damage (three or more scattered bits, say) can get through, about 1 time in 256. The guarantee is about flipped bits, not lost bytes: a lost byte shortens the line, and a shortened line can have the same CRC (`EVT,90,DELIVERED` and `EVT,9,DELIVERED` are both 0xED). A lost byte usually raises a UART framing or overrun error, and both boards drop the line on that. A flip that turns a byte into a newline splits the line in two: the first part has no checksum and is dropped, and the second now and then has a right checksum of its own, but it is only the end of a message (e.g. `ED_OCCUPIED*=2`), never a valid line, so it is ignored. The PC tests check this exhaustively: they flip every bit and every pair of bits in every line kind (the Events 1 to 1000 with each outcome, `ACK,0` to `ACK,1000`, every `STS`, `BOOT`, and the longest `EVT` and `ACK`), and none is read as another line.
 
 | Direction | Message | Meaning |
 |---|---|---|
@@ -143,29 +145,37 @@ The Box keeps detecting Lid cycles and beeping locally. Events are queued and de
 - A lower sequence number, or a gap in the heartbeat, no longer means anything for sessions: only `BOOT` starts one. A gap in the numbers is normal (outbox full, see above).
 - On the STM32: until `ACK,0` arrives, every other `ACK` is ignored, so a late `ACK` from before the reboot can't complete the new session's Event 1. Events that happen meanwhile wait in the outbox, and the first goes out as soon as `ACK,0` arrives.
 
-Why a `BOOT` line resent until ACKed, and not a session id in every `EVT`: without it, a reboot can't be told from a duplicate. If the old session sent exactly one Event and the STM32 restarts within a heartbeat, the new `EVT,1` has the same number as the last one accepted, and the ~2 s of silence after boot looks like a normal heartbeat gap, so the ESP32 would drop a real Event. A single unacknowledged `BOOT` could be lost on the wire, so it is resent like an Event, and no `EVT` can overtake it. A per-boot id would need something unique on every boot. The F411 has no random number generator. A boot counter would need a flash write per boot, or the RTC backup registers, which reset on power loss (VBAT is tied to VDD on the Nucleo), so two sessions could still get the same id. `BOOT`/`ACK,0` needs no storage, reuses the resend-until-ACK logic (`BOOT` counts as sequence number 0; Events start at 1), and a person can type both lines in a serial monitor (`BOOT*B6`, `ACK,0*73`).
+Why a `BOOT` line resent until ACKed, and not a session id in every `EVT`: without it, a reboot can't be told from a duplicate. If the old session sent exactly one Event and the STM32 restarts within a heartbeat, the new `EVT,1` has the same number as the last one accepted, and the ~2 s of silence after boot looks like a normal heartbeat gap, so the ESP32 would drop a real Event. A single unacknowledged `BOOT` could be lost on the wire, so it is resent like an Event, and no `EVT` can overtake it. A per-boot id would need something unique on every boot. The F411 has no random number generator. A boot counter would need a flash write per boot, or the RTC backup registers, which reset on power loss (VBAT is tied to VDD on the Nucleo), so two sessions could still get the same id. `BOOT`/`ACK,0` needs no storage, reuses the resend-until-ACK logic (`BOOT` counts as sequence number 0; Events start at 1), and a person can type both lines in a serial monitor (`BOOT*;6`, `ACK,0*73`).
 
 After a reboot the STM32 sends **no** line at all, not even a heartbeat or `BOOT`, until it knows its starting state (section 4): about 2 s after boot, or, if the Lid was open at boot, only once it has closed and settled. After a normal boot this silence is ~2 s, too short to show. If the Lid stays open after a reboot, the Dashboard shows the Box offline until the Lid closes and settles. STS has no "unknown" value; the first STS after boot is the real starting state.
 
-**Why plain text matters:** either board can be tested alone by typing or reading these lines in a serial monitor. You can drive the ESP32 and Dashboard without an STM32 by typing `EVT,1,DELIVERED` in the ESP32's USB serial monitor (type `BOOT` first to start a fresh session, so `EVT,1` isn't taken for a duplicate). Only there, a typed line may leave out its checksum; if it has a `*`, the checksum must be right. Its replies still carry one (`ACK,0*73`). The STM32 has no such input: it reads only its ESP32 UART, so every line it gets needs its checksum. To stand in for the ESP32 (a USB-serial adapter on that UART, sending CR+LF), type `ACK,0*73` after `BOOT*B6`, then `ACK,<seq>*HH` for each Event: `ACK,1*6E`, `ACK,2*49`, `ACK,3*54`, `ACK,4*07`, `ACK,5*1A`. For any other line, work out its CRC-8 (e.g. `python -c "import functools as f;s='ACK,6';print(s+'*%02X'%f.reduce(lambda c,b:f.reduce(lambda c,_:(c<<1^(29 if c&128 else 0))&255,range(8),c^b),s.encode(),0))"` prints `ACK,6*3D`; 29 is 0x1D).
+**Why plain text matters:** either board can be tested alone by typing or reading these lines in a serial monitor. You can drive the ESP32 and Dashboard without an STM32 by typing `EVT,1,DELIVERED` in the ESP32's USB serial monitor (type `BOOT` first to start a fresh session, so `EVT,1` isn't taken for a duplicate). Only there, a typed line may leave out its checksum; if it has a `*`, the checksum must be right. Its replies still carry one (`ACK,0*73`). The STM32 has no such input: it reads only its ESP32 UART, so every line it gets needs its checksum. To stand in for the ESP32 (a USB-serial adapter on that UART, sending CR+LF), type `ACK,0*73` after `BOOT*;6`, then `ACK,<seq>*cc` for each Event: `ACK,1*6>`, `ACK,2*49`, `ACK,3*54`, `ACK,4*07`, `ACK,5*1:`. For any other line, work out its checksum (e.g. `python -c "import functools as f;s='ACK,6';c=f.reduce(lambda c,b:f.reduce(lambda c,_:(c<<1^(29 if c&128 else 0))&255,range(8),c^b),s.encode(),0);print(s+'*'+chr(48+c//16)+chr(48+c%16))"` prints `ACK,6*3=`; 29 is 0x1D, 48 is 0x30).
 
-### Cloud (ADR 0002)
+### Cloud (ADR 0003)
 
-- **Firebase Realtime Database** has one Box node:
-  - **status:** Empty/Occupied, Lid open/closed, the last-Delivery time and the last-seen time;
-  - **Event log:** a list of `{type, time or "unknown", seq}`.
-- **Rules:** anyone can read; only the ESP32's device account can write.
+- **NETPIE 2020:** the ESP32 is one NETPIE **Device** (`box`). It connects over MQTT to `mqtt.netpie.io:1883` (Client ID, Token and Secret from `secrets.h`) and writes its **Device Shadow** by publishing `{"data":{...}}` to `@shadow/data/update`. Only fields that change need to be sent; the Shadow keeps the rest. The Shadow fields are the contract between the ESP32 and the Dashboard:
+
+  | Field | Example | Written when |
+  |---|---|---|
+  | `state` | `"OCCUPIED"` / `"EMPTY"` | Box status changes |
+  | `lid` | `"OPEN"` / `"CLOSED"` | Box status changes |
+  | `lastSeenAt` | `1764400325000` (ms since 1970, UTC) | at most every 10 s while STS lines arrive, once NTP has synced |
+  | `lastDeliveryAt` | `"29 Nov 14:32"` (Thai time) or `"unknown"` | each Delivery is uploaded |
+  | `log` | `"29 Nov 14:32  DELIVERED\n29 Nov 12:10  OPENED_EMPTY"` | each Event is uploaded |
+
+- **Event log on the Dashboard:** `log` holds the **10 most recent** Events, newest first, one per line, as plain text, because Freeboard shows live values, not history (ADR 0003). The ESP32 keeps this text in RAM and writes the whole field each time, so a retried upload writes the same text and can't add a duplicate. After the ESP32 restarts it reads the Shadow back (`@shadow/data/get`, answered on `@private/shadow/data/get/response`) before adding to the log. Older Events are only in the Telegram group.
+- **Who can write:** only a holder of the `box` Device's credentials, which are only in `secrets.h`. The Freeboard has no controls.
 - **Timestamps:** the ESP32 stamps each Event with the time it **arrived from the STM32**, not the upload time. If NTP has never synced, the time is "unknown". It must never show as 1970.
-- **Dashboard:** a static page on Firebase Hosting with live updates, no login and no controls. It shows exactly four things:
+- **Dashboard:** a NETPIE Freeboard with live updates and no controls, made of widgets in the NETPIE portal (no code). An exported copy is committed as `cloud/freeboard.json`. It shows exactly four things:
   1. Empty/Occupied and Lid open/closed badges.
   2. The last-Delivery time.
-  3. The Event log, newest first, including Opened while empty.
-  4. Online/offline (offline if the last-seen time is more than ~30 s ago).
+  3. The 10 most recent Events, newest first, including Opened while empty.
+  4. Online/offline (offline if the last-seen time is more than ~30 s ago, re-checked every second by a Clock datasource, so it turns offline even when no data arrives).
 - **Telegram:** one bot, posting plain-language Alerts (e.g. "📦 Parcel delivered at 14:32") to the team's group chat, which acts as the Owner for the demo. LINE Notify was shut down in 2025, so we don't use LINE.
 
 ### Secrets (the repo is public)
 
-- WiFi credentials, the Telegram bot token and chat ID, and the Firebase config and device login all go in **`esp32/include/secrets.h`**. That file is gitignored. Commit only **`secrets.example.h`** with placeholders.
+- WiFi credentials, the Telegram bot token and chat ID, and the NETPIE Device credentials all go in **`esp32/include/secrets.h`**. That file is gitignored. Commit only **`secrets.example.h`** with placeholders.
 - Never paste secrets into issues, PRs or the group chat. Send them privately.
 - CI fails if any `secrets.h` is committed. If one leaks, **rotate the key**: deleting the file isn't enough, because it stays in git history.
 
@@ -175,7 +185,7 @@ After a reboot the STM32 sends **no** line at all, not even a heartbeat or `BOOT
 |---|---|
 | `stm32/` | The STM32CubeIDE project (NUCLEO-F411RE, HAL), generated by CubeMX from `parcel-box.ioc` (open it for the pin view). `BoxCore/` is the Box logic core and the UART line writer, `Core/` the hardware adapter (hand-written code inside `USER CODE` blocks, so regenerating keeps it), `Drivers/` ST's HAL and CMSIS. `stm32/Makefile` builds the same sources from the command line and in CI. |
 | `esp32/` | The PlatformIO project (Arduino framework) for the ESP32-S3 bridge |
-| `cloud/` | The Dashboard page, Firebase rules and hosting config |
+| `cloud/` | The exported Freeboard (`freeboard.json`), to rebuild the Dashboard in the NETPIE portal |
 | `docs/` | ADRs, the pin map ([docs/pinmap.md](docs/pinmap.md)), agent setup and the manual test checklists |
 | `GLOSSARY.md` | The domain vocabulary. Read it before naming anything. |
 | `AGENTS.md` | Instructions for AI agents, and the CI rules |
@@ -211,10 +221,10 @@ The folders fill in as the tickets land.
 | # | Ticket | Type | Blocked by |
 |---|---|---|---|
 | [2](https://github.com/aongzera/parcel-box/issues/2) | Wire the kit on a breadboard | human | none |
-| [3](https://github.com/aongzera/parcel-box/issues/3) | Set up the Firebase project | human | none |
+| [3](https://github.com/aongzera/parcel-box/issues/3) | Set up NETPIE (was Firebase) | human | none |
 | [4](https://github.com/aongzera/parcel-box/issues/4) | Create the Telegram bot and team group | human | none |
 | [5](https://github.com/aongzera/parcel-box/issues/5) | Box logic core with tests on the PC | agent | none |
-| [6](https://github.com/aongzera/parcel-box/issues/6) | ESP32 + Dashboard tracer: live Box status | agent | 3 |
+| [6](https://github.com/aongzera/parcel-box/issues/6) | ESP32 + Dashboard tracer: live Box status (ESP32 side #23, Freeboard #34) | agent + human | 3 |
 | [7](https://github.com/aongzera/parcel-box/issues/7) | STM32 firmware: real sensors to UART lines | agent | 2, 5 |
 | [8](https://github.com/aongzera/parcel-box/issues/8) | Event log on the Dashboard | agent | 6 |
 | [9](https://github.com/aongzera/parcel-box/issues/9) | Telegram Alerts | agent | 4, 8 |
@@ -243,7 +253,8 @@ Keep a recorded backup video in case the room's WiFi fails.
 - Multiple Boxes or Owners, logins, or controls on the Dashboard.
 - Keeping queued Events through a power loss.
 - An Alert for a Lid left open (the buzzer handles that).
-- LINE, NETPIE, a mobile app, or battery power.
+- LINE, Firebase, a mobile app, or battery power.
+- The full Event history on the Dashboard: it shows the 10 most recent Events (ADR 0003).
 
 ## 11. Rules for AI agents working here
 

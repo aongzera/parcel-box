@@ -12,12 +12,11 @@
 #define WIFI_SSID     "your-wifi-name"
 #define WIFI_PASSWORD "your-wifi-password"
 
-/* Firebase (docs/guides/firebase.md, steps 2 to 4). */
-#define FIREBASE_API_KEY      "your-firebase-api-key"
-#define FIREBASE_DATABASE_URL "https://your-project-default-rtdb.asia-southeast1.firebasedatabase.app"
-/* The Box's device account, the only login allowed to write. */
-#define FIREBASE_USER_EMAIL    "box@parcel-box.local"
-#define FIREBASE_USER_PASSWORD "your-device-account-password"
+/* NETPIE 2020: the `box` Device's keys (docs/guides/netpie.md, step 3).
+ * Only this Device may write the Box's Shadow. */
+#define NETPIE_CLIENT_ID "your-device-client-id"
+#define NETPIE_TOKEN     "your-device-token"
+#define NETPIE_SECRET    "your-device-secret"
 
 /* Telegram (docs/guides/telegram.md). */
 #define TELEGRAM_BOT_TOKEN "123456789:your-bot-token"

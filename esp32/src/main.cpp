@@ -5,15 +5,15 @@
  * typed line never mixes with the STM32's bytes, and each one's replies go
  * back where its lines came from.
  *
- * Every line on the STM32 link, both ways, ends in a checksum, `*HH`
+ * Every line on the STM32 link, both ways, ends in a checksum, `*cc`
  * (product.md section 5). Lines you type need none: type `BOOT` or
  * `EVT,1,DELIVERED` as they are. A typed line with a "*" must have the
  * right checksum, as the STM32's lines must.
  *
  * On the USB serial monitor:
- *   < line*HH       a line received intact from the STM32
- *   > ACK,n*HH      a reply sent to the STM32
- *   ACK,n*HH        a reply to a line you typed
+ *   < line*cc       a line received intact from the STM32
+ *   > ACK,n*cc      a reply sent to the STM32
+ *   ACK,n*cc        a reply to a line you typed
  *   # dropped line  a line from the STM32, or typed, was too long, held a
  *                   non-printable byte (a backspace, say), came around
  *                   a UART receive error, or had a missing (STM32 only)
@@ -31,19 +31,22 @@
  *   # WiFi connected / # WiFi disconnected
  *
  * A UART receive error on the STM32 link drops every line from the STM32
- * until it has been quiet for STM32_QUIET_MS, and the checksum catches the
- * garbling a UART can't see (8N1 has no parity), so a lost digit or a
- * flipped bit can't turn EVT,12 into EVT,1 or EVT,92. The STM32 resends
- * what matters.
+ * until it has been quiet for STM32_QUIET_MS: that is what catches most
+ * lost bytes (a lost byte usually raises a framing or overrun error). The
+ * checksum catches the flipped bits a UART can't see (8N1 has no parity):
+ * one or two can't turn EVT,12 into EVT,92. It does not promise to catch
+ * a lost byte on its own: "EVT,90,DELIVERED" and "EVT,9,DELIVERED" have
+ * the same CRC. The STM32 resends what matters.
  *
  * WiFi and NTP start in setup() without waiting for either, and reconnect
  * by themselves. The ACKs never wait for them: bridge_link ACKs each EVT
  * before handing it on, and the queue never talks to the STM32, so the
  * STM32's outbox keeps moving while the ESP32 is offline.
  *
- * The upload is a stub until #23 (Firebase): it only prints the
+ * The upload is a stub until #8 (NETPIE): it only prints the
  * "# upload ..." line, and succeeds only while WiFi is connected. Box
- * status forwarding is a stub too: it only prints "# forward STS,...".
+ * status forwarding is a stub too, until #23: it only prints
+ * "# forward STS,...".
  */
 #include <Arduino.h>
 #include <WiFi.h>
@@ -136,7 +139,7 @@ static int64_t read_clock(void *)
     return (int64_t)time(nullptr);
 }
 
-/* A stub until #23. The real Firebase write goes here: one Event per call,
+/* A stub until #8. The real NETPIE Shadow write goes here: one Event per call,
  * returning true only once it is stored. It runs inside loop(), so keep it
  * short (a timeout well under a second) or make it asynchronous; see the
  * note in event_queue.h. */

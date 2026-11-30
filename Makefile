@@ -43,9 +43,9 @@ $(CONTRACT): LINK_EXTRA_SRCS := $(CONTRACT_SRCS)
 $(CONTRACT): LINK_EXTRA_INCS := -I$(CORE)/Inc
 $(CONTRACT): $(CONTRACT_SRCS) $(wildcard $(CORE)/Inc/*.h)
 
-# The board link suite feeds millions of garbled Event lines (every body
-# bit with every check digit bit, for 4000 Events); optimised, that takes
-# about a second instead of three.
+# The board link suite feeds about 60 million garbled lines (every bit and
+# every pair of bits of 4000 Events and the other lines the STM32 sends);
+# optimised, that takes about 12 seconds instead of about 40.
 build/esp32/test_bridge_link$(EXE): CFLAGS += -O2
 
 .PHONY: test clean
