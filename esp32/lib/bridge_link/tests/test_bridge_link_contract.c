@@ -406,7 +406,7 @@ static void test_an_stm32_reset_whose_boot_ack_is_lost_still_forwards_the_new_ev
 
 static void test_a_late_ack_from_before_an_stm32_reset_does_not_lose_the_new_event_1(void)
 {
-    static const char late_ack[] = "ACK,1*6E\n";
+    static const char late_ack[] = "ACK,1*6>\n";
     Rig rig;
     size_t i;
 
@@ -466,7 +466,7 @@ static void test_an_event_line_cut_off_by_an_stm32_reset_is_dropped_and_the_new_
     }
 
     reset_stm32(&rig);
-    /* The first STS joins the cut line: "EVT,2,DELISTS,EMPTY,LID_CLOSED*A5". */
+    /* The first STS joins the cut line: "EVT,2,DELISTS,EMPTY,LID_CLOSED*:5". */
     box_lines_on_box_status_changed(&rig.lines, starting, rig.now_ms);
     box_sender_start(&rig.sender, rig.now_ms);
     box_sender_add(&rig.sender, BOX_EVENT_COLLECTED, rig.now_ms);

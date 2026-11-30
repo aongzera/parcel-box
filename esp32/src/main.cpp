@@ -5,15 +5,15 @@
  * typed line never mixes with the STM32's bytes, and each one's replies go
  * back where its lines came from.
  *
- * Every line on the STM32 link, both ways, ends in a checksum, `*HH`
+ * Every line on the STM32 link, both ways, ends in a checksum, `*cc`
  * (product.md section 5). Lines you type need none: type `BOOT` or
  * `EVT,1,DELIVERED` as they are. A typed line with a "*" must have the
  * right checksum, as the STM32's lines must.
  *
  * On the USB serial monitor:
- *   < line*HH       a line received intact from the STM32
- *   > ACK,n*HH      a reply sent to the STM32
- *   ACK,n*HH        a reply to a line you typed
+ *   < line*cc       a line received intact from the STM32
+ *   > ACK,n*cc      a reply sent to the STM32
+ *   ACK,n*cc        a reply to a line you typed
  *   # dropped line  a line from the STM32, or typed, was too long, held a
  *                   non-printable byte (a backspace, say), came around
  *                   a UART receive error, or had a missing (STM32 only)

@@ -6,7 +6,7 @@
 #include "box_checksum.h"
 
 /* The longest body, "EVT,4294967295,OPENED_OCCUPIED" (sizeof counts its
- * NUL), sealed with "*HH\n", must fit in BOX_LINE_MAX. (C99 has no
+ * NUL), sealed with "*cc\n", must fit in BOX_LINE_MAX. (C99 has no
  * static_assert; a negative array size fails.) Written out by hand: keep
  * it in step with event_name() below if an outcome name grows. */
 #define LONGEST_BODY "EVT,4294967295,OPENED_OCCUPIED"
