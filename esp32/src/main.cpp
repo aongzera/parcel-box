@@ -41,9 +41,10 @@
  * before handing it on, and the queue never talks to the STM32, so the
  * STM32's outbox keeps moving while the ESP32 is offline.
  *
- * The upload is a stub until #23 (Firebase): it only prints the
+ * The upload is a stub until #8 (NETPIE): it only prints the
  * "# upload ..." line, and succeeds only while WiFi is connected. Box
- * status forwarding is a stub too: it only prints "# forward STS,...".
+ * status forwarding is a stub too, until #23: it only prints
+ * "# forward STS,...".
  */
 #include <Arduino.h>
 #include <WiFi.h>
@@ -136,7 +137,7 @@ static int64_t read_clock(void *)
     return (int64_t)time(nullptr);
 }
 
-/* A stub until #23. The real Firebase write goes here: one Event per call,
+/* A stub until #8. The real NETPIE Shadow write goes here: one Event per call,
  * returning true only once it is stored. It runs inside loop(), so keep it
  * short (a timeout well under a second) or make it asynchronous; see the
  * note in event_queue.h. */

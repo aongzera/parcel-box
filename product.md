@@ -7,7 +7,7 @@ This is the one-stop briefing for teammates and AI agents: what the Box is, how 
 Related docs:
 - [Spec (aongzera/parcel-box#1)](https://github.com/aongzera/parcel-box/issues/1): the full user stories and implementation decisions
 - [ADR 0001](docs/adr/0001-stm32-owns-box-state.md): the STM32 owns all Box state
-- [ADR 0002](docs/adr/0002-firebase-over-netpie.md): Firebase, not NETPIE
+- [ADR 0003](docs/adr/0003-netpie-over-firebase.md): NETPIE, not Firebase (it replaced [ADR 0002](docs/adr/0002-firebase-over-netpie.md))
 - [AGENTS.md](AGENTS.md): agent setup and CI rules
 
 ---
@@ -97,11 +97,12 @@ The Box keeps detecting Lid cycles and beeping locally. Events are queued and de
                          │ WiFi
           ┌──────────────┴──────────────┐
           ▼                             ▼
- Firebase Realtime DB             Telegram Bot API
- (Box status + Event log)         (Alerts to the team group)
+ NETPIE 2020 (MQTT)               Telegram Bot API
+ Device Shadow: Box status +      (Alerts to the team group)
+ recent Events
           │
           ▼
- Dashboard (static page on Firebase Hosting, live, read-only)
+ Dashboard (NETPIE Freeboard, live, read-only)
 ```
 
 ### Who owns what (ADR 0001)
@@ -110,7 +111,7 @@ The Box keeps detecting Lid cycles and beeping locally. Events are queued and de
   - the **Box logic core**: pure C with no HAL, and tested on a PC;
   - an **Event sender**: sequence numbers, an outbox, resend until ACK;
   - a thin **hardware adapter**: the only code that touches HAL.
-- **The ESP32 is only a messenger.** It has no Box logic. It parses lines, replies ACK, ignores duplicates, stamps times (NTP), queues Events while offline, and writes to Firebase and Telegram.
+- **The ESP32 is only a messenger.** It has no Box logic. It parses lines, replies ACK, ignores duplicates, stamps times (NTP), queues Events while offline, and writes to NETPIE and Telegram.
 - Don't move logic to the ESP32 just because it is more powerful. That breaks the course requirement, and the Box would stop working without WiFi.
 
 ### UART protocol (the contract between the boards)
@@ -149,23 +150,31 @@ After a reboot the STM32 sends **no** line at all, not even a heartbeat or `BOOT
 
 **Why plain text matters:** either board can be tested alone by typing or reading these lines in a serial monitor. You can drive the ESP32 and Dashboard without an STM32 by typing `EVT,1,DELIVERED` in the ESP32's USB serial monitor (type `BOOT` first to start a fresh session, so `EVT,1` isn't taken for a duplicate). Only there, a typed line may leave out its checksum; if it has a `*`, the checksum must be right. Its replies still carry one (`ACK,0*73`). The STM32 has no such input: it reads only its ESP32 UART, so every line it gets needs its checksum. To stand in for the ESP32 (a USB-serial adapter on that UART, sending CR+LF), type `ACK,0*73` after `BOOT*B6`, then `ACK,<seq>*HH` for each Event: `ACK,1*6E`, `ACK,2*49`, `ACK,3*54`, `ACK,4*07`, `ACK,5*1A`. For any other line, work out its CRC-8 (e.g. `python -c "import functools as f;s='ACK,6';print(s+'*%02X'%f.reduce(lambda c,b:f.reduce(lambda c,_:(c<<1^(29 if c&128 else 0))&255,range(8),c^b),s.encode(),0))"` prints `ACK,6*3D`; 29 is 0x1D).
 
-### Cloud (ADR 0002)
+### Cloud (ADR 0003)
 
-- **Firebase Realtime Database** has one Box node:
-  - **status:** Empty/Occupied, Lid open/closed, the last-Delivery time and the last-seen time;
-  - **Event log:** a list of `{type, time or "unknown", seq}`.
-- **Rules:** anyone can read; only the ESP32's device account can write.
+- **NETPIE 2020:** the ESP32 is one NETPIE **Device** (`box`). It connects over MQTT to `mqtt.netpie.io:1883` (Client ID, Token and Secret from `secrets.h`) and writes its **Device Shadow** by publishing `{"data":{...}}` to `@shadow/data/update`. Only fields that change need to be sent; the Shadow keeps the rest. The Shadow fields are the contract between the ESP32 and the Dashboard:
+
+  | Field | Example | Written when |
+  |---|---|---|
+  | `state` | `"OCCUPIED"` / `"EMPTY"` | Box status changes |
+  | `lid` | `"OPEN"` / `"CLOSED"` | Box status changes |
+  | `lastSeenAt` | `1764400325000` (ms since 1970, UTC) | at most every 10 s while STS lines arrive, once NTP has synced |
+  | `lastDeliveryAt` | `"29 Nov 14:32"` (Thai time) or `"unknown"` | each Delivery is uploaded |
+  | `log` | `"29 Nov 14:32  DELIVERED\n29 Nov 12:10  OPENED_EMPTY"` | each Event is uploaded |
+
+- **Event log on the Dashboard:** `log` holds the **10 most recent** Events, newest first, one per line, as plain text, because Freeboard shows live values, not history (ADR 0003). The ESP32 keeps this text in RAM and writes the whole field each time, so a retried upload writes the same text and can't add a duplicate. After the ESP32 restarts it reads the Shadow back (`@shadow/data/get`, answered on `@private/shadow/data/get/response`) before adding to the log. Older Events are only in the Telegram group.
+- **Who can write:** only a holder of the `box` Device's credentials, which are only in `secrets.h`. The Freeboard has no controls.
 - **Timestamps:** the ESP32 stamps each Event with the time it **arrived from the STM32**, not the upload time. If NTP has never synced, the time is "unknown". It must never show as 1970.
-- **Dashboard:** a static page on Firebase Hosting with live updates, no login and no controls. It shows exactly four things:
+- **Dashboard:** a NETPIE Freeboard with live updates and no controls, made of widgets in the NETPIE portal (no code). An exported copy is committed as `cloud/freeboard.json`. It shows exactly four things:
   1. Empty/Occupied and Lid open/closed badges.
   2. The last-Delivery time.
-  3. The Event log, newest first, including Opened while empty.
-  4. Online/offline (offline if the last-seen time is more than ~30 s ago).
+  3. The 10 most recent Events, newest first, including Opened while empty.
+  4. Online/offline (offline if the last-seen time is more than ~30 s ago, re-checked every second by a Clock datasource, so it turns offline even when no data arrives).
 - **Telegram:** one bot, posting plain-language Alerts (e.g. "📦 Parcel delivered at 14:32") to the team's group chat, which acts as the Owner for the demo. LINE Notify was shut down in 2025, so we don't use LINE.
 
 ### Secrets (the repo is public)
 
-- WiFi credentials, the Telegram bot token and chat ID, and the Firebase config and device login all go in **`esp32/include/secrets.h`**. That file is gitignored. Commit only **`secrets.example.h`** with placeholders.
+- WiFi credentials, the Telegram bot token and chat ID, and the NETPIE Device credentials all go in **`esp32/include/secrets.h`**. That file is gitignored. Commit only **`secrets.example.h`** with placeholders.
 - Never paste secrets into issues, PRs or the group chat. Send them privately.
 - CI fails if any `secrets.h` is committed. If one leaks, **rotate the key**: deleting the file isn't enough, because it stays in git history.
 
@@ -175,7 +184,7 @@ After a reboot the STM32 sends **no** line at all, not even a heartbeat or `BOOT
 |---|---|
 | `stm32/` | The STM32CubeIDE project (NUCLEO-F411RE, HAL), generated by CubeMX from `parcel-box.ioc` (open it for the pin view). `BoxCore/` is the Box logic core and the UART line writer, `Core/` the hardware adapter (hand-written code inside `USER CODE` blocks, so regenerating keeps it), `Drivers/` ST's HAL and CMSIS. `stm32/Makefile` builds the same sources from the command line and in CI. |
 | `esp32/` | The PlatformIO project (Arduino framework) for the ESP32-S3 bridge |
-| `cloud/` | The Dashboard page, Firebase rules and hosting config |
+| `cloud/` | The exported Freeboard (`freeboard.json`), to rebuild the Dashboard in the NETPIE portal |
 | `docs/` | ADRs, the pin map ([docs/pinmap.md](docs/pinmap.md)), agent setup and the manual test checklists |
 | `GLOSSARY.md` | The domain vocabulary. Read it before naming anything. |
 | `AGENTS.md` | Instructions for AI agents, and the CI rules |
@@ -211,10 +220,10 @@ The folders fill in as the tickets land.
 | # | Ticket | Type | Blocked by |
 |---|---|---|---|
 | [2](https://github.com/aongzera/parcel-box/issues/2) | Wire the kit on a breadboard | human | none |
-| [3](https://github.com/aongzera/parcel-box/issues/3) | Set up the Firebase project | human | none |
+| [3](https://github.com/aongzera/parcel-box/issues/3) | Set up NETPIE (was Firebase) | human | none |
 | [4](https://github.com/aongzera/parcel-box/issues/4) | Create the Telegram bot and team group | human | none |
 | [5](https://github.com/aongzera/parcel-box/issues/5) | Box logic core with tests on the PC | agent | none |
-| [6](https://github.com/aongzera/parcel-box/issues/6) | ESP32 + Dashboard tracer: live Box status | agent | 3 |
+| [6](https://github.com/aongzera/parcel-box/issues/6) | ESP32 + Dashboard tracer: live Box status (ESP32 side #23, Freeboard #34) | agent + human | 3 |
 | [7](https://github.com/aongzera/parcel-box/issues/7) | STM32 firmware: real sensors to UART lines | agent | 2, 5 |
 | [8](https://github.com/aongzera/parcel-box/issues/8) | Event log on the Dashboard | agent | 6 |
 | [9](https://github.com/aongzera/parcel-box/issues/9) | Telegram Alerts | agent | 4, 8 |
@@ -243,7 +252,8 @@ Keep a recorded backup video in case the room's WiFi fails.
 - Multiple Boxes or Owners, logins, or controls on the Dashboard.
 - Keeping queued Events through a power loss.
 - An Alert for a Lid left open (the buzzer handles that).
-- LINE, NETPIE, a mobile app, or battery power.
+- LINE, Firebase, a mobile app, or battery power.
+- The full Event history on the Dashboard: it shows the 10 most recent Events (ADR 0003).
 
 ## 11. Rules for AI agents working here
 
