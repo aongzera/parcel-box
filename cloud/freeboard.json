@@ -18,7 +18,7 @@
 					"id": "gnw6tz",
 					"type": "text_widget",
 					"settings": {
-						"title": "ฺBox",
+						"title": "Box",
 						"size": "regular",
 						"value": "#[\"box\"][\"shadow\"][\"state\"]",
 						"sparkline": false,
@@ -109,7 +109,7 @@
 					"id": "eyl6aq",
 					"type": "html",
 					"settings": {
-						"html": "\n<div style=\"color:black; font-family:Arial,sans-serif;\">\n\n  <div style=\"font-weight:600; margin-bottom:12px;\">\n    Box\n  </div>\n\n  <div style=\"display:flex; align-items:center; gap:10px;\">\n    <span id=\"box-light\"\n      style=\"width:14px;height:14px;border-radius:50%;\n      display:inline-block;background:#999;\">\n    </span>\n\n    <strong id=\"box-status\">offline</strong>\n  </div>\n\n  <div style=\"margin-top:14px;\">\n    <strong>Last seen: </strong>\n    <span id=\"last-seen\">never</span>\n  </div>\n\n</div>\n\n<script>\nconst lastSeenAt = Number(\n  ${#[\"box\"][\"shadow\"][\"lastSeenAt\"] || 0}\n);\n\nfunction updateStatus() {\n\n  const now = Date.now();\n\n  const online =\n    lastSeenAt > 0 &&\n    (now - lastSeenAt < 30000);\n\n  const light = document.getElementById(\"box-light\");\n  const status = document.getElementById(\"box-status\");\n  const lastSeen = document.getElementById(\"last-seen\");\n\n  light.style.backgroundColor =\n    online ? \"#16a34a\" : \"#999999\";\n\n  status.textContent =\n    online ? \"online\" : \"offline\";\n\n  lastSeen.textContent =\n    lastSeenAt > 0\n      ? new Date(lastSeenAt).toLocaleString(\n          \"th-TH\",\n          { timeZone: \"Asia/Bangkok\" }\n        )\n      : \"never\";\n}\n\nupdateStatus();\n\n// Recheck every second\nsetInterval(updateStatus, 1000);\n</script>\n",
+						"html": "\n<div style=\"color:black; font-family:Arial,sans-serif;\">\n\n  <div style=\"font-weight:600; margin-bottom:12px;\">\n    Box\n  </div>\n\n  <div style=\"display:flex; align-items:center; gap:10px;\">\n    <span id=\"box-light\"\n      style=\"width:14px;height:14px;border-radius:50%;\n      display:inline-block;background:#999;\">\n    </span>\n\n    <strong id=\"box-status\">offline</strong>\n  </div>\n\n  <div style=\"margin-top:14px;\">\n    <strong>Last seen: </strong>\n    <span id=\"last-seen\">never</span>\n  </div>\n\n</div>\n\n<script>\n// var, not const: the portal may re-run this script in the same page on\n// every Shadow update, and a second const would throw.\nvar lastSeenAt = Number(\n  ${#[\"box\"][\"shadow\"][\"lastSeenAt\"] || 0}\n);\n\nfunction updateStatus() {\n\n  const now = Date.now();\n\n  const online =\n    lastSeenAt > 0 &&\n    (now - lastSeenAt < 30000);\n\n  const light = document.getElementById(\"box-light\");\n  const status = document.getElementById(\"box-status\");\n  const lastSeen = document.getElementById(\"last-seen\");\n\n  light.style.backgroundColor =\n    online ? \"#16a34a\" : \"#999999\";\n\n  status.textContent =\n    online ? \"online\" : \"offline\";\n\n  lastSeen.textContent =\n    lastSeenAt > 0\n      ? new Date(lastSeenAt).toLocaleString(\n          \"th-TH\",\n          { timeZone: \"Asia/Bangkok\" }\n        )\n      : \"never\";\n}\n\nupdateStatus();\n\n// Recheck every second. Stop the previous run's timer first, so only one\n// timer runs and it reads the newest lastSeenAt.\nclearInterval(window.boxConnTimer);\nwindow.boxConnTimer = setInterval(updateStatus, 1000);\n</script>\n",
 						"height": 2
 					}
 				}

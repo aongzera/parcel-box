@@ -143,11 +143,11 @@ The Box is **online** if `lastSeenAt` is less than 30 s old. This has to be re-c
 
 ### Step 6: Export it and test on a phone
 
-1. Open the **⋯** menu (top right) → **Export**, and send the JSON file to the code owner, who commits it as `cloud/dashboard.json`. (**Import** in the same menu rebuilds the Dashboard from it.)
+1. Open the **⋯** menu (top right) → **Export**, and send the JSON file to the code owner, who commits it as `cloud/freeboard.json`. (**Import** in the same menu rebuilds the Dashboard from it.)
 2. Open the Dashboard on a phone, logged in to the portal. For the demo, **⋯ → Enter fullscreen** hides the portal around it.
 3. If the portal offers a public / share link for Dashboards, try it; otherwise the demo uses a phone or laptop logged in to the portal. Write which in #34.
 
-✅ **Done when:** the Dashboard works on a phone, and `cloud/dashboard.json` is committed.
+✅ **Done when:** the Dashboard works on a phone, and `cloud/freeboard.json` is committed.
 
 ---
 
