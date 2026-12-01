@@ -392,8 +392,53 @@ static void test_the_esp32_keeps_acking_while_offline_and_uploads_the_events_lat
     CHECK_EQ_INT(2, both.rig.uploads[1].event.seq);
 }
 
+/* main.cpp stamps an Event in loop() when it arrives and hands it to the
+ * NETPIE task, which queues it later: the queue keeps the arrival time,
+ * not the (later) time it was pushed. */
+static void test_push_at_keeps_the_arrival_time_it_is_given(void)
+{
+    Rig rig;
+    BridgeEvent event;
+    EventTime arrived;
+    start(&rig);
+    event.seq = 7;
+    event.outcome = BRIDGE_COLLECTED;
+    arrived.known = true;
+    arrived.unix_s = SYNCED_S - 30;
+    rig.clock_s = SYNCED_S;   /* the clock has moved on since */
+
+    event_queue_push_at(&rig.queue, event, arrived);
+    run_loop(&rig, 1);
+
+    CHECK_EQ_INT(1, rig.upload_count);
+    CHECK_EQ_INT(7, rig.uploads[0].event.seq);
+    CHECK_EQ_INT(BRIDGE_COLLECTED, rig.uploads[0].event.outcome);
+    CHECK(rig.uploads[0].time.known);
+    CHECK(rig.uploads[0].time.unix_s == SYNCED_S - 30);
+}
+
+static void test_push_at_drops_the_oldest_when_full_like_push(void)
+{
+    Rig rig;
+    BridgeEvent event;
+    EventTime arrived = event_time_from_clock(SYNCED_S);
+    uint32_t i;
+    start(&rig);
+    rig.online = false;
+    event.outcome = BRIDGE_DELIVERED;
+    for (i = 1; i <= EVENT_QUEUE_CAPACITY + 1u; i++) {
+        event.seq = i;
+        event_queue_push_at(&rig.queue, event, arrived);
+    }
+    CHECK_EQ_INT(EVENT_QUEUE_CAPACITY, event_queue_count(&rig.queue));
+    CHECK_EQ_INT(1, rig.dropped_count);
+    CHECK_EQ_INT(1, rig.dropped[0]);
+}
+
 int main(void)
 {
+    RUN_TEST(test_push_at_keeps_the_arrival_time_it_is_given);
+    RUN_TEST(test_push_at_drops_the_oldest_when_full_like_push);
     RUN_TEST(test_an_event_is_uploaded_with_the_time_it_arrived);
     RUN_TEST(test_an_event_that_arrives_before_ntp_syncs_is_uploaded_as_unknown);
     RUN_TEST(test_an_empty_queue_uploads_nothing);

@@ -21,18 +21,25 @@ static void drop_oldest(EventQueue *queue)
 
 void event_queue_push(EventQueue *queue, BridgeEvent event)
 {
-    QueuedEvent *entry;
     int64_t clock_s = 0;
 
     if (queue->outputs.clock_s != NULL) {
         clock_s = queue->outputs.clock_s(queue->outputs.context);
     }
+    /* stamped on arrival */
+    event_queue_push_at(queue, event, event_time_from_clock(clock_s));
+}
+
+void event_queue_push_at(EventQueue *queue, BridgeEvent event, EventTime time)
+{
+    QueuedEvent *entry;
+
     if (queue->count == EVENT_QUEUE_CAPACITY) {
         drop_oldest(queue);
     }
     entry = &queue->entries[(queue->head + queue->count) % EVENT_QUEUE_CAPACITY];
     entry->event = event;
-    entry->time = event_time_from_clock(clock_s);   /* stamped on arrival */
+    entry->time = time;
     queue->count++;
 }
 
