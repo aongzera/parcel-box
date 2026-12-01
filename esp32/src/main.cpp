@@ -46,7 +46,9 @@
  * status forwarding is a stub too: it only prints "# forward STS,...".
  */
 #include <Arduino.h>
+#include <HTTPClient.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 
 #include <atomic>
 #include <time.h>
@@ -55,6 +57,7 @@
 #include "event_queue.h"
 #include "event_time.h"
 #include "secrets.h"
+#include "telegram_alert.h"
 
 /* UART1 to the STM32, 115200 8N1 (docs/pinmap.md). */
 static const int STM32_RX_PIN = 18;   /* from Nucleo D8 (PA9, TX) */
@@ -136,6 +139,55 @@ static int64_t read_clock(void *)
     return (int64_t)time(nullptr);
 }
 
+/* Sends a plain-language Telegram Alert over HTTPS (docs/guides/telegram.md).
+ * Uses a short timeout so that if Telegram or the connection fails, the
+ * ESP32 doesn't hang or crash, and event uploading still proceeds. */
+static bool send_telegram_alert(BridgeOutcome outcome, EventTime time)
+{
+    if (!telegram_alert_should_send(outcome)) {
+        return false;
+    }
+
+    if (strlen(TELEGRAM_BOT_TOKEN) == 0 || strlen(TELEGRAM_CHAT_ID) == 0) {
+        Serial.println("# Telegram alert: missing bot token or chat ID");
+        return false;
+    }
+
+    char message[TELEGRAM_ALERT_MESSAGE_MAX];
+    if (!telegram_alert_format_message(outcome, time, message, sizeof(message))) {
+        Serial.println("# Telegram alert: failed to format message");
+        return false;
+    }
+
+    char url[TELEGRAM_ALERT_URL_MAX];
+    if (!telegram_alert_build_url(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, message, url, sizeof(url))) {
+        Serial.println("# Telegram alert: failed to build URL");
+        return false;
+    }
+
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setTimeout(3000);
+
+    HTTPClient http;
+    http.setTimeout(3000);
+
+    if (!http.begin(client, url)) {
+        Serial.println("# Telegram alert: HTTP begin failed");
+        return false;
+    }
+
+    int code = http.GET();
+    bool ok = (code == HTTP_CODE_OK);
+    if (ok) {
+        Serial.println("# Telegram alert sent");
+    } else {
+        Serial.printf("# Telegram alert failed (HTTP %d)\n", code);
+    }
+    http.end();
+    return ok;
+}
+
 /* A stub until #23. The real Firebase write goes here: one Event per call,
  * returning true only once it is stored. It runs inside loop(), so keep it
  * short (a timeout well under a second) or make it asynchronous; see the
@@ -150,6 +202,10 @@ static bool upload_event(void *, const QueuedEvent *queued)
     event_time_format(queued->time, time_text);
     Serial.printf("# upload EVT,%lu,%s at %s\n", (unsigned long)queued->event.seq,
                   bridge_outcome_name(queued->event.outcome), time_text);
+
+    if (telegram_alert_should_send(queued->event.outcome)) {
+        send_telegram_alert(queued->event.outcome, queued->time);
+    }
     return true;
 }
 
