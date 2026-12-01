@@ -9,7 +9,7 @@ The Smart Parcel Box: an Embedded System Lab final project (STM32 + ESP32-S3) th
 | [product.md](product.md) | The project overview, architecture and UART protocol |
 | [GLOSSARY.md](GLOSSARY.md) | The exact meaning of words like Lid cycle, Delivery and Collection |
 | [docs/pinmap.md](docs/pinmap.md) | What wire goes where |
-| [docs/guides/](docs/guides/) | Beginner guides: [NETPIE](docs/guides/netpie.md), [Dashboard (Freeboard)](docs/guides/dashboard.md), [Telegram](docs/guides/telegram.md) |
+| [docs/guides/](docs/guides/) | Beginner guides: [NETPIE](docs/guides/netpie.md), [Dashboard](docs/guides/dashboard.md), [Telegram](docs/guides/telegram.md) |
 | [docs/adr/](docs/adr/) | Why we made the big decisions |
 | [AGENTS.md](AGENTS.md) | Instructions for AI coding agents |
 | [Issues](https://github.com/aongzera/parcel-box/issues) | The task list; the spec is issue #1 |
@@ -37,7 +37,7 @@ git pull
 parcel-box/
 ├── stm32/      STM32CubeIDE project for the NUCLEO-F411RE (all the Box logic)
 ├── esp32/      PlatformIO project for the ESP32-S3 (WiFi bridge)
-├── cloud/      Exported NETPIE Freeboard (the Dashboard)
+├── cloud/      Exported NETPIE Dashboard
 ├── docs/       ADRs, pin map, test checklists
 └── Makefile    `make test` runs the Box logic tests on your PC
 ```
@@ -52,7 +52,7 @@ You only need the tools for the part you're working on.
 |---|---|
 | STM32 firmware | [STM32CubeIDE](https://www.st.com/en/development-tools/stm32cubeide.html) (free; needs an ST account to download). It also brings the ARM compiler and the flasher if you want to build from a terminal with `make` (see section 7). |
 | ESP32 firmware | [VS Code](https://code.visualstudio.com/) + the **PlatformIO IDE** extension. Antigravity also works, since it is based on VS Code. |
-| Dashboard (NETPIE Freeboard) | Nothing: a web browser and a NETPIE account ([portal.netpie.io](https://portal.netpie.io)) |
+| Dashboard (NETPIE Dashboard) | Nothing: a web browser and a NETPIE account ([portal.netpie.io](https://portal.netpie.io)) |
 | Running the PC tests | `gcc` and `make` (see section 7) |
 | Watching serial output | Built into PlatformIO, or [PuTTY](https://www.putty.org/) / Tera Term |
 
@@ -168,9 +168,9 @@ If the upload fails with "no serial port" or "failed to connect":
 
 You can pretend to be the STM32. Open the serial monitor and type protocol lines, e.g. `STS,OCCUPIED,LID_CLOSED` or `EVT,1,DELIVERED`, and watch the Dashboard and Telegram react. Typed lines here need no checksum (the STM32's lines always carry one), and the replies come back with one, e.g. `ACK,1*6>`. The line format is in [product.md](product.md#uart-protocol-the-contract-between-the-boards).
 
-## 6. Working on the Dashboard (NETPIE Freeboard)
+## 6. Working on the Dashboard (NETPIE portal)
 
-The Dashboard is a Freeboard in the NETPIE portal: no code and nothing to install. Follow [docs/guides/dashboard.md](docs/guides/dashboard.md). After changing it, export it (Freeboard's **Export** button) and commit the file as `cloud/freeboard.json`, so it can be rebuilt if the portal copy is lost.
+The Dashboard is built in the NETPIE portal (Console → Dashboard): no code and nothing to install. Follow [docs/guides/dashboard.md](docs/guides/dashboard.md). After changing it, export it (**⋯ → Export**) and commit the file as `cloud/dashboard.json`, so it can be rebuilt (**⋯ → Import**) if the portal copy is lost.
 
 You need to be added to the NETPIE project first. Ask the code owner.
 

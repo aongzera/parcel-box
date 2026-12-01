@@ -69,4 +69,4 @@ _Avoid_: History, feed
 
 **Dashboard**:
 The web page where the Owner sees the Box's current state and its Event log.
-_Avoid_: Web app, UI, freeboard (Freeboard is the NETPIE tool it is built with, not the thing itself)
+_Avoid_: Web app, UI, freeboard (it is built in the NETPIE portal's Dashboard tool, which older NETPIE material calls Freeboard)

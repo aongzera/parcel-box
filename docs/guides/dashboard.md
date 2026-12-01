@@ -1,14 +1,15 @@
-# Dashboard: the Owner's window into the Box (NETPIE Freeboard)
+# Dashboard: the Owner's window into the Box (NETPIE Dashboard)
 
-> **Who this is for:** anyone on the team. No code: you drag widgets and paste short expressions.
-> **Related tickets:** [#34 Freeboard](https://github.com/aongzera/parcel-box/issues/34) · [#23](https://github.com/aongzera/parcel-box/issues/23) · [#8](https://github.com/aongzera/parcel-box/issues/8)
-> **Read first:** [netpie.md](netpie.md), steps 1–5. The Dashboard reads everything from the `box` Device's Shadow.
+> **Who this is for:** anyone on the team. No code: you add widgets and paste short expressions.
+> **Related tickets:** [#34 Dashboard](https://github.com/aongzera/parcel-box/issues/34) · [#23](https://github.com/aongzera/parcel-box/issues/23) · [#8](https://github.com/aongzera/parcel-box/issues/8)
+> **Read first:** [netpie.md](netpie.md), steps 1–4. The Dashboard reads everything from the `box` Device's Shadow.
+> **Checked against:** NETPIE's manual, [Dashboard](https://docs.netpie.io/dashboard.html), on 1 Dec 2026.
 
 ---
 
 ## 1. What is the Dashboard?
 
-A **Freeboard** in the NETPIE portal that shows what the Box is doing **right now** and the **last few Events**. It looks roughly like this:
+A **NETPIE Dashboard** (in the portal: Console → Dashboard) that shows what the Box is doing **right now** and the **last few Events**. It looks roughly like this:
 
 ```
 ┌──────────────────────────────────────────────┐
@@ -24,7 +25,9 @@ A **Freeboard** in the NETPIE portal that shows what the Box is doing **right no
 └──────────────────────────────────────────────┘
 ```
 
-It is **read-only**: no buttons, no switches. The Box logic lives in the STM32, never in the Dashboard (ADR 0001).
+It is **read-only**: no buttons, toggles or sliders. The Box logic lives in the STM32, never in the Dashboard (ADR 0001).
+
+> Older NETPIE material calls this **Freeboard** and has you add "datasources" with a Device's keys. The current portal works differently: you add the `box` Device to the Dashboard with **Read Shadow** permission, and widgets refer to it as `#["box"]`.
 
 ## 2. Why do we need it?
 
@@ -39,93 +42,121 @@ It is **read-only**: no buttons, no switches. The Box logic lives in the STM32, 
 
 | # | Step | Time |
 |---|---|---|
-| 1 | Create the Freeboard | 5 min |
-| 2 | Add the datasources (the Shadow and a clock) | 20 min |
+| 1 | Create the Dashboard | 5 min |
+| 2 | Give it the `box` Device (Read Shadow) | 10 min |
 | 3 | Empty/Occupied and Lid badges | 30 min |
 | 4 | Last Delivery and recent Events | 20 min |
 | 5 | Online/offline light | 30 min |
-| 6 | Share it and export it | 15 min |
+| 6 | Export it and test on a phone | 15 min |
 
-You can do all of it **before the ESP32 code exists**, using the test Shadow from [netpie.md step 5](netpie.md#step-5-write-a-test-shadow-by-hand). Change the Shadow by hand in the portal and watch the widgets react.
+You can do all of it **before the ESP32 code exists**: use the test Shadow from [netpie.md step 4](netpie.md#step-4-write-a-test-shadow-by-hand), or run the simulator from [step 6](netpie.md#step-6-run-the-box-simulator-optional-for-building-the-dashboard) and press keys.
 
-### Step 1: Create the Freeboard
+> ⚠️ **The Dashboard doesn't save by itself.** After any change, click **Save** (top right) before leaving the page, or the change is lost.
 
-1. In the `parcel-box` project, open **Freeboard → Create**, name it `Smart Parcel Box`.
+### Step 1: Create the Dashboard
 
-✅ **Done when:** an empty Freeboard is open in edit mode.
+1. In the `parcel-box` project, open **Console → Dashboard** and click **Create** (top right).
+2. Dashboard Name `Smart Parcel Box`, Description `Live Box status for the Owner`. Click **SAVE**.
+3. Click the new Dashboard in the list to open it.
 
-### Step 2: Add the datasources
+✅ **Done when:** the empty `Smart Parcel Box` Dashboard is open, and its status at the top says **Connected** (green).
 
-**The Shadow:**
-1. **Datasource → Add**, type **NETPIE2020** (the one from the labs).
-2. Name it `box`. Fill in the **`dashboard`** Device's Client ID and Token (not `box`'s, see [netpie.md step 3](netpie.md#step-3-create-the-two-devices)).
-3. Save. Open the datasource's value view and check you can see `box`'s Shadow fields (`state`, `lid`, …).
-   - **If you only see the `dashboard` Device's own (empty) Shadow:** the datasource reads only the Device whose keys it has. Try the datasource with `box`'s keys instead, then watch the ESP32's serial monitor or the portal for `box` going offline/online repeatedly. If it does, the two can't share keys: tell the code owner, and they will make the ESP32 also publish the same fields to the `dashboard` Device (a small code change).
-4. Write down which way worked in the ticket, so the next steps use the right paths.
+### Step 2: Give it the `box` Device
 
-**A clock** (for the online light):
-1. **Datasource → Add**, type **Clock**, name it `clock`, refresh every **1** second.
+1. Open the Dashboard's **Setting** tab and click **Add device**.
+2. Device: `box`. Alias: `box` (keep it exactly `box`: every expression below uses it).
+3. Privileges: tick **Read Shadow** only. Leave Write Shadow, Publish Message and the rest unticked, so the Dashboard can't change anything.
+4. Click **SAVE**.
 
-✅ **Done when:** the `box` datasource shows `"state": "EMPTY"` from the test Shadow, and `clock` ticks.
-
-In the steps below, a value is written like `datasources["box"]["shadow"]["state"]`. Use the paths the datasource's value view actually shows, if they differ.
+✅ **Done when:** `box` is in the Dashboard's device list with Read Shadow.
 
 ### Step 3: Empty/Occupied and Lid badges
 
-1. **Add Pane**, title `Box`.
-2. In it, add a **Text** widget, title `Box`, value:
-   ```js
-   datasources["box"]["shadow"]["state"]
-   ```
-3. Add an **Indicator Light** widget, title `Occupied`, value:
-   ```js
-   datasources["box"]["shadow"]["state"] === "OCCUPIED"
-   ```
-   On text `OCCUPIED`, off text `EMPTY`.
-4. Add another **Indicator Light**, title `Lid`, value:
-   ```js
-   datasources["box"]["shadow"]["lid"] === "OPEN"
-   ```
-   On text `LID OPEN`, off text `LID CLOSED`.
+In the **Dashboard** tab, click **Edit**, then **Add Panel**. Use the panel's settings button to title it `Box`. Then use the panel's **Add Widget** button for each widget below, and click **Done** after each.
 
-✅ **Done when:** changing `state` to `OCCUPIED`, or `lid` to `OPEN`, in the portal's Shadow editor changes the widgets within a couple of seconds, with no refresh.
+In any field with the ⚡ sign or a **+ Device** button, typing `#` lists the Device's fields for you, so you don't have to type the whole path.
+
+1. **Indicator Light**, TITLE `Occupied`, ON TEXT `OCCUPIED`, OFF TEXT `EMPTY`, LIGHT STATE:
+   ```js
+   #["box"]["shadow"]["state"] == "OCCUPIED"
+   ```
+2. **Indicator Light**, TITLE `Lid`, ON TEXT `LID OPEN`, OFF TEXT `LID CLOSED`, LIGHT STATE:
+   ```js
+   #["box"]["shadow"]["lid"] == "OPEN"
+   ```
+3. Click **Save** (top right).
+
+If LIGHT STATE won't accept the `== "…"` part, use a **Text** widget instead, with VALUE `#["box"]["shadow"]["state"]` (and one for `lid`), SIZE **Big**. It shows the word itself, which is just as clear.
+
+✅ **Done when:** changing `state` to `OCCUPIED`, or `lid` to `OPEN` (in the Shadow tab, or with the simulator's `d` / `l`), changes the widgets within a couple of seconds, with no page refresh.
 
 ### Step 4: Last Delivery and recent Events
 
-1. Add a **Text** widget, title `Last Delivery`, value:
-   ```js
-   datasources["box"]["shadow"]["lastDeliveryAt"]
-   ```
-2. Add an **HTML** widget, title `Recent Events`, value (this keeps one Event per line):
-   ```js
-   "<pre style='margin:0'>" + (datasources["box"]["shadow"]["log"] || "No Events yet") + "</pre>"
-   ```
+Click **Edit**, and in the `Box` panel:
 
-✅ **Done when:** the two test Events from the test Shadow show on separate lines, newest at the top.
+1. **Text** widget, TITLE `Last Delivery`, VALUE:
+   ```js
+   #["box"]["shadow"]["lastDeliveryAt"]
+   ```
+2. **HTML** widget (title it `Recent Events` in its HTML, since HTML widgets have no TITLE field), Height Blocks **4**, HTML:
+   ```html
+   <b>Recent Events</b>
+   <pre style="margin:6px 0 0; white-space:pre-wrap">${#["box"]["shadow"]["log"]}</pre>
+   ```
+   The `<pre>` keeps one Event per line. In an HTML widget, a Shadow value goes inside `${ … }`.
+3. Click **Save**.
+
+The ESP32 writes the times already formatted in Thai time (`29 Nov 14:32`), or `time unknown` before its clock syncs, so the Dashboard shows the text as it is.
+
+✅ **Done when:** the two test Events show on separate lines, newest at the top.
 
 ### Step 5: Online/offline light
 
-The Box is **online** if `lastSeenAt` is less than 30 s old. This must be re-checked every second even when no data arrives (if the Box dies, nothing new arrives), which is why the expression also reads `clock`: Freeboard re-runs it each time the clock ticks.
+The Box is **online** if `lastSeenAt` is less than 30 s old. This has to be re-checked every second even when nothing new arrives (a dead Box sends nothing), so this widget runs its own 1-second timer.
 
-1. **Add Pane**, title `Connection`. Add an **Indicator Light**, title `Box`, value:
-   ```js
-   datasources["clock"]["numeric_value"] - (datasources["box"]["shadow"]["lastSeenAt"] || 0) < 30000
+1. Click **Edit**, **Add Panel**, title it `Connection`.
+2. Add an **HTML** widget, Height Blocks **2**, HTML:
+   ```html
+   <div id="boxConn" style="font-size:22px; font-weight:bold">…</div>
+   <div id="boxSeen" style="color:#888"></div>
+   <script>
+     var boxSeenAt = Number(${#["box"]["shadow"]["lastSeenAt"]}) || 0;
+     function boxShow() {
+       var online = boxSeenAt > 0 && Date.now() - boxSeenAt < 30000;
+       document.getElementById("boxConn").textContent = online ? "🟢 online" : "⚪ offline";
+       document.getElementById("boxSeen").textContent = "Last seen: " +
+         (boxSeenAt ? new Date(boxSeenAt).toLocaleString("th-TH") : "never");
+     }
+     clearInterval(window.boxConnTimer);
+     window.boxConnTimer = setInterval(boxShow, 1000);
+     boxShow();
+   </script>
    ```
-   On text `online`, off text `offline`.
-2. Add a **Text** widget under it, title `Last seen`, value:
-   ```js
-   var t = datasources["box"]["shadow"]["lastSeenAt"];
-   return t ? new Date(t).toLocaleString("th-TH") : "never";
-   ```
+3. Click **Save**.
 
 ✅ **Done when:**
-- With `lastSeenAt` at `0` the light says **offline**.
-- Set `lastSeenAt` in the Shadow to the current time in ms (open [currentmillis.com](https://currentmillis.com) and copy the number): it says **online**, and about 30 s later **offline** by itself.
+- With `lastSeenAt` at `0` it says **offline**, "Last seen: never".
+- Set `lastSeenAt` to the current time in ms (copy the number from [currentmillis.com](https://currentmillis.com)), or start the simulator: it says **online**.
+- About 30 s after that (or after the simulator's `x`), it says **offline** by itself, without a refresh.
 
-### Step 6: Share it and export it
+**If the script doesn't run** (the text stays `…`), use the portal's own connection status instead: an **Indicator Light**, TITLE `Box`, ON TEXT `online`, OFF TEXT `offline`, LIGHT STATE `#["box"]["status"]` (1 while `box` is connected to NETPIE). It reacts to the ESP32's connection, not its heartbeat, so it can lag a little more when the Box dies. Tell the code owner which one you used.
 
-1. Look for Freeboard's **share / public** setting, so the Dashboard opens from a link without logging in. If there isn't one, the demo uses a laptop logged in to the portal; write that in the ticket.
-2. Click **Export** (or **Save to file**) and send the file to the code owner, who commits it as `cloud/freeboard.json`.
-3. Test the Dashboard on a phone.
+### Step 6: Export it and test on a phone
 
-✅ **Done when:** the link (or the logged-in laptop) shows the Dashboard on a phone, and `cloud/freeboard.json` is committed.
+1. Open the **⋯** menu (top right) → **Export**, and send the JSON file to the code owner, who commits it as `cloud/dashboard.json`. (**Import** in the same menu rebuilds the Dashboard from it.)
+2. Open the Dashboard on a phone, logged in to the portal. For the demo, **⋯ → Enter fullscreen** hides the portal around it.
+3. If the portal offers a public / share link for Dashboards, try it; otherwise the demo uses a phone or laptop logged in to the portal. Write which in #34.
+
+✅ **Done when:** the Dashboard works on a phone, and `cloud/dashboard.json` is committed.
+
+---
+
+## 4. When something goes wrong
+
+| Problem | Fix |
+|---|---|
+| Widgets show nothing | Step 2: is `box` added with **Read Shadow**, alias exactly `box`? Type `#` in the field and pick the path from the list. |
+| My changes disappeared | You left without clicking **Save** (top right). |
+| Status at the top says **Disconnected** | Check your internet; the Dashboard can't reach NETPIE. |
+| Always "offline" | The ESP32 isn't writing `lastSeenAt` yet (that's #23), it hasn't synced NTP, or your device's clock is wrong. |
+| Events run together on one line | Use the **HTML** widget with `<pre>`, not a Text widget. |
