@@ -1,0 +1,121 @@
+{
+	"version": 1,
+	"allow_edit": true,
+	"plugins": [],
+	"panes": [
+		{
+			"id": "hxej05",
+			"width": 1,
+			"row": {
+				"4": 1
+			},
+			"col": {
+				"4": 1
+			},
+			"col_width": 1,
+			"widgets": [
+				{
+					"id": "gnw6tz",
+					"type": "text_widget",
+					"settings": {
+						"title": "ฺBox",
+						"size": "regular",
+						"value": "#[\"box\"][\"shadow\"][\"state\"]",
+						"sparkline": false,
+						"animate": true,
+						"id": "gnw6tz"
+					}
+				},
+				{
+					"id": "71ehq1",
+					"type": "indicator",
+					"settings": {
+						"title": "Occupied",
+						"oncolor": "#FFC773",
+						"var_oncolor": "",
+						"offcolor": "#bfbfbf",
+						"var_offcolor": "",
+						"value": "#[\"box\"][\"shadow\"][\"state\"] == \"OCCUPIED\"",
+						"blinking": null,
+						"blinkfrequency": "1",
+						"on_text": "OCCUPIED",
+						"off_text": "EMPTY"
+					}
+				},
+				{
+					"id": "hattxf",
+					"type": "indicator",
+					"settings": {
+						"title": "Lid",
+						"oncolor": "#FFC773",
+						"var_oncolor": null,
+						"offcolor": "#bfbfbf",
+						"var_offcolor": null,
+						"value": "#[\"box\"][\"shadow\"][\"lid\"] === \"OPEN\"",
+						"blinking": null,
+						"blinkfrequency": "1",
+						"on_text": "LID OPEN",
+						"off_text": "LID CLOSED",
+						"id": "hattxf"
+					}
+				}
+			]
+		},
+		{
+			"id": "qzq080",
+			"width": 1,
+			"row": {
+				"4": 8
+			},
+			"col": {
+				"4": 1
+			},
+			"col_width": 1,
+			"widgets": [
+				{
+					"id": "ao0t59",
+					"type": "text_widget",
+					"settings": {
+						"title": "Last Delivery",
+						"size": "regular",
+						"value": "#[\"box\"][\"shadow\"][\"lastDeliveryAt\"]",
+						"sparkline": false,
+						"animate": true
+					}
+				},
+				{
+					"id": "9ftx79",
+					"type": "html",
+					"settings": {
+						"html": "<div style=\"color:black\">\n  \n  <div style=\"color:grey; font-weight:500; margin-bottom:8px; margin-top:8px;\">\n    Recent Events\n  </div>\n  <pre style=\"margin:0; white-space:pre-wrap;\">${#[\"box\"][\"shadow\"][\"log\"] || \"No Events yet\"}</pre>\n</div>",
+						"height": 3
+					}
+				}
+			]
+		},
+		{
+			"id": "dwnf26",
+			"title": "Connection",
+			"width": 1,
+			"row": {
+				"4": 1
+			},
+			"col": {
+				"4": 1
+			},
+			"col_width": 1,
+			"widgets": [
+				{
+					"id": "eyl6aq",
+					"type": "html",
+					"settings": {
+						"html": "\n<div style=\"color:black; font-family:Arial,sans-serif;\">\n\n  <div style=\"font-weight:600; margin-bottom:12px;\">\n    Box\n  </div>\n\n  <div style=\"display:flex; align-items:center; gap:10px;\">\n    <span id=\"box-light\"\n      style=\"width:14px;height:14px;border-radius:50%;\n      display:inline-block;background:#999;\">\n    </span>\n\n    <strong id=\"box-status\">offline</strong>\n  </div>\n\n  <div style=\"margin-top:14px;\">\n    <strong>Last seen: </strong>\n    <span id=\"last-seen\">never</span>\n  </div>\n\n</div>\n\n<script>\nconst lastSeenAt = Number(\n  ${#[\"box\"][\"shadow\"][\"lastSeenAt\"] || 0}\n);\n\nfunction updateStatus() {\n\n  const now = Date.now();\n\n  const online =\n    lastSeenAt > 0 &&\n    (now - lastSeenAt < 30000);\n\n  const light = document.getElementById(\"box-light\");\n  const status = document.getElementById(\"box-status\");\n  const lastSeen = document.getElementById(\"last-seen\");\n\n  light.style.backgroundColor =\n    online ? \"#16a34a\" : \"#999999\";\n\n  status.textContent =\n    online ? \"online\" : \"offline\";\n\n  lastSeen.textContent =\n    lastSeenAt > 0\n      ? new Date(lastSeenAt).toLocaleString(\n          \"th-TH\",\n          { timeZone: \"Asia/Bangkok\" }\n        )\n      : \"never\";\n}\n\nupdateStatus();\n\n// Recheck every second\nsetInterval(updateStatus, 1000);\n</script>\n",
+						"height": 2
+					}
+				}
+			]
+		}
+	],
+	"datasources": [],
+	"columns": 16
+}
