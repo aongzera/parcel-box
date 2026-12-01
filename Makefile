@@ -21,24 +21,28 @@ TESTBINS := $(patsubst $(CORE)/Tests/%.c,build/%$(EXE),$(SUITES))
 
 # The ESP32's pure C libraries: the board link (bridge_link), the offline
 # Event queue (event_queue), the NETPIE Shadow status sync (shadow_status),
-# and Telegram alerts (telegram_alert). Their tests share the harness above,
+# Telegram alerts (telegram_alert), and the NETPIE Shadow's recent-Events
+# log (event_log). Their tests share the harness above,
 # link every ESP32 library, and build into build/esp32/, so a suite can't
 # collide with a BoxCore one.
 LINK            := esp32/lib/bridge_link
 QUEUE           := esp32/lib/event_queue
 SHADOW          := esp32/lib/shadow_status
 TELEGRAM        := esp32/lib/telegram_alert
-LINK_SRCS       := $(wildcard $(LINK)/src/*.c) $(wildcard $(QUEUE)/src/*.c) $(wildcard $(SHADOW)/src/*.c) $(wildcard $(TELEGRAM)/src/*.c)
-LINK_HDRS       := $(wildcard $(LINK)/src/*.h) $(wildcard $(QUEUE)/src/*.h) $(wildcard $(SHADOW)/src/*.h) $(wildcard $(TELEGRAM)/src/*.h) $(CORE)/Tests/test_harness.h
+EVLOG           := esp32/lib/event_log
+LINK_SRCS       := $(wildcard $(LINK)/src/*.c) $(wildcard $(QUEUE)/src/*.c) $(wildcard $(SHADOW)/src/*.c) $(wildcard $(TELEGRAM)/src/*.c) $(wildcard $(EVLOG)/src/*.c)
+LINK_HDRS       := $(wildcard $(LINK)/src/*.h) $(wildcard $(QUEUE)/src/*.h) $(wildcard $(SHADOW)/src/*.h) $(wildcard $(TELEGRAM)/src/*.h) $(wildcard $(EVLOG)/src/*.h) $(CORE)/Tests/test_harness.h
 LINK_SUITES     := $(wildcard $(LINK)/tests/test_*.c)
 QUEUE_SUITES    := $(wildcard $(QUEUE)/tests/test_*.c)
 SHADOW_SUITES   := $(wildcard $(SHADOW)/tests/test_*.c)
 TELEGRAM_SUITES := $(wildcard $(TELEGRAM)/tests/test_*.c)
+EVLOG_SUITES    := $(wildcard $(EVLOG)/tests/test_*.c)
 TESTBINS        += $(patsubst $(LINK)/tests/%.c,build/esp32/%$(EXE),$(LINK_SUITES))
 TESTBINS        += $(patsubst $(QUEUE)/tests/%.c,build/esp32/%$(EXE),$(QUEUE_SUITES))
 TESTBINS        += $(patsubst $(SHADOW)/tests/%.c,build/esp32/%$(EXE),$(SHADOW_SUITES))
 TESTBINS        += $(patsubst $(TELEGRAM)/tests/%.c,build/esp32/%$(EXE),$(TELEGRAM_SUITES))
-ESP32_INCS      := -I$(LINK)/src -I$(QUEUE)/src -I$(SHADOW)/src -I$(TELEGRAM)/src -I$(CORE)/Tests
+TESTBINS        += $(patsubst $(EVLOG)/tests/%.c,build/esp32/%$(EXE),$(EVLOG_SUITES))
+ESP32_INCS      := -I$(LINK)/src -I$(QUEUE)/src -I$(SHADOW)/src -I$(TELEGRAM)/src -I$(EVLOG)/src -I$(CORE)/Tests
 
 # The contract suite also links the STM32's line writer, line reader, Event
 # sender and line checksum, so the two boards' ends of the UART protocol are
@@ -81,6 +85,10 @@ build/esp32/%$(EXE): $(SHADOW)/tests/%.c $(HARNESS) $(LINK_SRCS) $(LINK_HDRS)
 	$(CC) $(CFLAGS) $(ESP32_INCS) -o $@ $< $(HARNESS) $(LINK_SRCS)
 
 build/esp32/%$(EXE): $(TELEGRAM)/tests/%.c $(HARNESS) $(LINK_SRCS) $(LINK_HDRS)
+	mkdir -p build/esp32
+	$(CC) $(CFLAGS) $(ESP32_INCS) -o $@ $< $(HARNESS) $(LINK_SRCS)
+
+build/esp32/%$(EXE): $(EVLOG)/tests/%.c $(HARNESS) $(LINK_SRCS) $(LINK_HDRS)
 	mkdir -p build/esp32
 	$(CC) $(CFLAGS) $(ESP32_INCS) -o $@ $< $(HARNESS) $(LINK_SRCS)
 

@@ -23,8 +23,23 @@
  *                   (its ACK was lost) is ACKed again but not queued; type
  *                   BOOT first to start a fresh session.
  *   # upload EVT,<seq>,<OUTCOME> at <time | unknown>
- *                   an Event leaving the queue, oldest first. Only while
- *                   WiFi is connected; otherwise it waits in the queue.
+ *                   an Event leaving the queue, oldest first, once its
+ *                   `log` (and, on DELIVERED, `lastDeliveryAt`) was
+ *                   published to the NETPIE Shadow (lib/event_log). Only
+ *                   while NETPIE is connected and the Shadow's log has been
+ *                   read back; otherwise it waits in the queue.
+ *   # NETPIE shadow get / # NETPIE log restored (<n> lines)
+ *                   the Shadow being read back after a (re)start, so the
+ *                   first upload adds to its log instead of wiping it
+ *   # Shadow reply missing or too large (>1024 B); Event uploads paused
+ *                   the Shadow was asked for 3 times with no usable reply
+ *                   (printed once)
+ *   # Event hand-off full: dropped Event <seq>
+ *                   the NETPIE task was too busy to take an Event from
+ *                   loop() (32 waiting): it was not queued
+ *   # NETPIE task not running: dropped Event <seq>
+ *                   the NETPIE task or its queues couldn't be created at
+ *                   boot, so no Event can be queued
  *   # Queue full: dropped Event <seq>
  *                   the queue was full, so its oldest Event was dropped
  *   # NETPIE connected / # NETPIE disconnected / # NETPIE connect failed (rc=n)
@@ -55,8 +70,10 @@
  * the Shadow sync, nor Telegram talks to the STM32, so the STM32's outbox
  * keeps moving while the ESP32 is offline.
  *
- * The Event upload is a stub until #8 (NETPIE): it only prints the
- * "# upload ..." line, and succeeds only while WiFi is connected.
+ * Events cross from loop() to netpie_mqtt_task through a FreeRTOS queue
+ * (event_handoff): loop() stamps each Event with its arrival time and sends
+ * it without waiting; the task alone owns the offline queue, the recent-
+ * Events log and PubSubClient, so none of them is shared between tasks.
  */
 #include <Arduino.h>
 #include <HTTPClient.h>
@@ -72,6 +89,7 @@
 #include <time.h>
 
 #include "bridge_link.h"
+#include "event_log.h"
 #include "event_queue.h"
 #include "event_time.h"
 #include "secrets.h"
@@ -117,8 +135,8 @@ static void pass_on_stm32_receive_error()
 
 /* NETPIE 2020 MQTT broker (product.md section 5, ADR 0003). Connect, keepalive,
  * and Shadow publishes run in netpie_mqtt_task so DNS lookups, TCP connects,
- * and CONNACK waits never stall loop() from draining the STM32 UART. #8 should
- * also run Event Shadow uploads on netpie_mqtt_task so PubSubClient is only
+ * and CONNACK waits never stall loop() from draining the STM32 UART. Event
+ * uploads and the Shadow read-back run there too, so PubSubClient is only
  * ever touched from one task. */
 static const char *NETPIE_HOST = "mqtt.netpie.io";
 static const uint16_t NETPIE_PORT = 1883;
@@ -126,8 +144,11 @@ static const uint32_t NETPIE_TCP_CONNECT_TIMEOUT_MS = 2000;
 static const uint16_t NETPIE_SOCKET_TIMEOUT_S = 2;
 static const uint32_t NETPIE_RECONNECT_INTERVAL_MS = 5000;
 /* Stack size in bytes (portSTACK_TYPE is uint8_t on ESP32-S3): plain TCP
- * MQTT, Shadow JSON formatting, and Serial.printf fit comfortably in 6 KiB. */
-static const uint32_t NETPIE_TASK_STACK_BYTES = 6144;
+ * MQTT, Shadow JSON formatting, and Serial.printf fit in 6 KiB; 2 KiB more
+ * for parsing the get-response inside mqtt.loop()'s callback (a 300-byte
+ * line buffer, up to 16 nested JSON levels). The 615-byte Event payload is
+ * static, in EventLog, not on this stack. */
+static const uint32_t NETPIE_TASK_STACK_BYTES = 8192;
 static const UBaseType_t NETPIE_TASK_PRIORITY = 1;
 static const TickType_t NETPIE_TASK_POLL_TICKS = pdMS_TO_TICKS(50);
 
@@ -136,6 +157,22 @@ struct NetpieStatusItem {
 };
 
 static QueueHandle_t netpie_status_queue = nullptr;
+
+/* Events from loop() to netpie_mqtt_task, already stamped with their
+ * arrival time. A FreeRTOS queue copies each item under its own lock, so
+ * the one producer (loop(): both links' on_event run there) and the one
+ * consumer (the task) never share memory. loop() sends with a 0-tick
+ * timeout, so it never waits. The task empties it every pass (at most
+ * NETPIE_TASK_POLL_TICKS apart, or after one blocking connect of a few
+ * seconds), and a Lid cycle takes seconds, so 32 is far more than can
+ * arrive in between. */
+struct NetpieEventItem {
+    BridgeEvent event;
+    EventTime time;
+};
+
+static const UBaseType_t EVENT_HANDOFF_CAPACITY = 32;
+static QueueHandle_t event_handoff = nullptr;
 
 /* Owned exclusively by netpie_mqtt_task after setup() initializes them. */
 static WiFiClient netpie_tcp;
@@ -147,6 +184,10 @@ static uint32_t mqtt_last_attempt_ms = 0;
 /* Box status and lastSeenAt sync to NETPIE's Device Shadow (lib/shadow_status),
  * owned exclusively by netpie_mqtt_task after setup(). */
 static ShadowStatus shadow_status;
+
+/* The Shadow's 10 most recent Events (lib/event_log), owned exclusively by
+ * netpie_mqtt_task after setup(). */
+static EventLog event_log;
 
 static void reply_to_stm32(void *, const char *line)
 {
@@ -171,7 +212,9 @@ static void report_dropped_line(void *)
     Serial.println("# dropped line");
 }
 
-/* Events from both links, waiting to be uploaded (lib/event_queue). */
+/* Events from both links, waiting to be uploaded (lib/event_queue). Owned
+ * exclusively by netpie_mqtt_task after setup(): loop() reaches it only
+ * through event_handoff. */
 static EventQueue event_queue;
 
 /* Seconds since 1970 once NTP has synced; before that, since boot. */
@@ -310,27 +353,89 @@ static void telegram_alert_task(void *)
 static void queue_event(void *, BridgeEvent event)
 {
     EventTime arrived = event_time_from_clock(read_clock(nullptr));
+    NetpieEventItem item = { event, arrived };
     Serial.printf("# queued EVT,%lu,%s\n", (unsigned long)event.seq,
                   bridge_outcome_name(event.outcome));
-    event_queue_push(&event_queue, event);
+    /* 0 ticks: loop() never waits on the NETPIE task. */
+    if (event_handoff == nullptr) {
+        Serial.printf("# NETPIE task not running: dropped Event %lu\n",
+                      (unsigned long)event.seq);
+    } else if (xQueueSend(event_handoff, &item, 0) != pdPASS) {
+        Serial.printf("# Event hand-off full: dropped Event %lu\n",
+                      (unsigned long)event.seq);
+    }
     enqueue_telegram_alert(event.outcome, arrived);
 }
 
-/* A stub until #8. The real NETPIE Shadow write goes here: one Event per call,
- * returning true only once it is stored. It runs inside loop(), so keep it
- * short (a timeout well under a second) or make it asynchronous; see the
- * note in event_queue.h. */
+/* Runs on netpie_mqtt_task: move every Event loop() handed over into the
+ * offline queue, keeping the time it arrived. */
+static void drain_event_handoff()
+{
+    NetpieEventItem item;
+    while (xQueueReceive(event_handoff, &item, 0) == pdPASS) {
+        event_queue_push_at(&event_queue, item.event, item.time);
+    }
+}
+
+/* event_queue's upload, on netpie_mqtt_task: one Event per call, true only
+ * once PubSubClient accepted the Shadow write (lib/event_log). It waits in
+ * the queue while NETPIE is down or the Shadow's log hasn't been read back
+ * yet. */
 static bool upload_event(void *, const QueuedEvent *queued)
 {
     char time_text[EVENT_TIME_TEXT_MAX];
 
-    if (WiFi.status() != WL_CONNECTED) {
+    if (!mqtt.connected() ||
+        !event_log_upload(&event_log, queued->event.outcome, queued->time)) {
         return false;   /* stays in the queue; retried later */
     }
     event_time_format(queued->time, time_text);
     Serial.printf("# upload EVT,%lu,%s at %s\n", (unsigned long)queued->event.seq,
                   bridge_outcome_name(queued->event.outcome), time_text);
     return true;
+}
+
+static bool publish_event_log(void *, const char *payload)
+{
+    if (!mqtt.connected()) {
+        return false;
+    }
+    if (!mqtt.publish(SHADOW_UPDATE_TOPIC, payload)) {
+        Serial.println("# NETPIE shadow publish failed");
+        return false;
+    }
+    Serial.print("# NETPIE shadow ");
+    Serial.println(payload);
+    return true;
+}
+
+static bool request_shadow_get(void *)
+{
+    if (!mqtt.connected() || !mqtt.publish(EVENT_LOG_GET_TOPIC, "")) {
+        return false;
+    }
+    Serial.println("# NETPIE shadow get");
+    return true;
+}
+
+/* PubSubClient's callback: runs inside mqtt.loop(), on netpie_mqtt_task. */
+static void on_mqtt_message(char *topic, uint8_t *payload, unsigned int length)
+{
+    if (strcmp(topic, EVENT_LOG_GET_RESPONSE_TOPIC) != 0) {
+        return;
+    }
+    if (event_log_restore(&event_log, (const char *)payload, length)) {
+        char text[EVENT_LOG_TEXT_MAX];
+        event_log_text(&event_log, text);
+        Serial.printf("# NETPIE log restored (%lu lines)\n",
+                      (unsigned long)event_log.count);
+        if (text[0] != '\0') {
+            Serial.println(text);
+        }
+        event_queue_retry_now(&event_queue);   /* upload now, not in 5 s */
+    } else if (!event_log_ready(&event_log)) {
+        Serial.println("# NETPIE shadow get: unreadable reply");
+    }
 }
 
 static void report_queue_full(void *, const QueuedEvent *dropped)
@@ -348,9 +453,6 @@ static void report_wifi_changes()
     if (connected != wifi_was_connected) {
         wifi_was_connected = connected;
         Serial.println(connected ? "# WiFi connected" : "# WiFi disconnected");
-        if (connected) {
-            event_queue_retry_now(&event_queue);   /* drain now, not in 5 s */
-        }
     }
 }
 
@@ -432,12 +534,36 @@ static void maintain_mqtt(uint32_t now_ms)
         mqtt_reconnect_waiting = false;
         Serial.println("# NETPIE connected");
         shadow_status_on_connect(&shadow_status);
+        /* Clean session: subscribe again, then (from event_log_tick) ask
+         * for the Shadow if it hasn't been read back yet. Without the
+         * subscription the reply would never come, so start over. */
+        if (!mqtt.subscribe(EVENT_LOG_GET_RESPONSE_TOPIC)) {
+            Serial.println("# NETPIE subscribe failed");
+            mqtt.disconnect();
+            return;
+        }
+        event_log_on_connect(&event_log);
+        event_queue_retry_now(&event_queue);   /* upload now, not in 5 s */
     } else {
         /* Stamp after mqtt.connect() returns so a slow DNS or TCP timeout
          * never shrinks or skips the 5 s reconnect backoff window. */
         mqtt_last_attempt_ms = (uint32_t)millis();
         mqtt_reconnect_waiting = true;
         Serial.printf("# NETPIE connect failed (rc=%d)\n", mqtt.state());
+    }
+}
+
+/* Runs on netpie_mqtt_task. Uploads wait for the Shadow's reply, so say
+ * once, plainly, when it isn't coming instead of stalling silently. */
+static void warn_if_shadow_reply_missing()
+{
+    static bool warned = false;
+    if (!warned &&
+        event_log_gets_unanswered(&event_log) >= EVENT_LOG_GET_WARN_AFTER) {
+        warned = true;
+        Serial.printf("# Shadow reply missing or too large (>%u B); "
+                      "Event uploads paused\n",
+                      (unsigned)EVENT_LOG_MQTT_BUFFER_BYTES);
     }
 }
 
@@ -448,11 +574,20 @@ static void netpie_mqtt_task(void *)
         if (xQueueReceive(netpie_status_queue, &item, NETPIE_TASK_POLL_TICKS) == pdPASS) {
             shadow_status_on_sts(&shadow_status, item.status, (uint32_t)millis());
         }
+        drain_event_handoff();
         maintain_mqtt((uint32_t)millis());
-        /* Pick up any STS that arrived while maintain_mqtt() was blocked in
-         * DNS, TCP connect, or CONNACK before publishing to the Shadow. */
+        /* Pick up any STS or Event that arrived while maintain_mqtt() was
+         * blocked in DNS, TCP connect, or CONNACK before publishing to the
+         * Shadow. */
         drain_status_queue();
+        drain_event_handoff();
         shadow_status_tick(&shadow_status, (uint32_t)millis());
+        if (mqtt.connected()) {
+            event_log_tick(&event_log, (uint32_t)millis());
+        }
+        warn_if_shadow_reply_missing();
+        /* At most one Event upload per pass. */
+        event_queue_tick(&event_queue, (uint32_t)millis());
     }
 }
 
@@ -462,6 +597,7 @@ void setup()
     BridgeLinkOutputs from_usb = {};
     EventQueueOutputs queue_outputs = {};
     ShadowStatusOutputs shadow_outputs = {};
+    EventLogOutputs event_log_outputs = {};
 
     Serial.begin(LINK_BAUD);
     Serial1.setRxBufferSize(STM32_RX_BUFFER_BYTES);
@@ -479,26 +615,52 @@ void setup()
     netpie_tcp.setConnectionTimeout(NETPIE_TCP_CONNECT_TIMEOUT_MS);
     mqtt.setServer(NETPIE_HOST, NETPIE_PORT);
     mqtt.setSocketTimeout(NETPIE_SOCKET_TIMEOUT_S);
+    mqtt.setCallback(on_mqtt_message);
+    /* The 256-byte default can't hold the log (see event_log.h for the
+     * worst case: 640 bytes out, 846 in). */
+    if (!mqtt.setBufferSize(EVENT_LOG_MQTT_BUFFER_BYTES)) {
+        Serial.printf("# NETPIE MQTT buffer of %u B could not be allocated: "
+                      "the Shadow reply and Event uploads won't fit\n",
+                      (unsigned)EVENT_LOG_MQTT_BUFFER_BYTES);
+    }
 
     shadow_outputs.clock_s = read_clock;
     shadow_outputs.publish = publish_shadow_status;
     shadow_status_init(&shadow_status, shadow_outputs);
 
-    netpie_status_queue = xQueueCreate(1, sizeof(NetpieStatusItem));
-    if (netpie_status_queue == nullptr) {
-        Serial.println("# NETPIE status queue creation failed");
-    } else if (xTaskCreate(netpie_mqtt_task, "netpie_mqtt",
-                           NETPIE_TASK_STACK_BYTES, nullptr,
-                           NETPIE_TASK_PRIORITY, nullptr) != pdPASS) {
-        Serial.println("# NETPIE MQTT task creation failed");
-        vQueueDelete(netpie_status_queue);
-        netpie_status_queue = nullptr;
-    }
+    event_log_outputs.publish_update = publish_event_log;
+    event_log_outputs.request_get = request_shadow_get;
+    event_log_init(&event_log, event_log_outputs);
 
+    /* Before the task starts: it owns the queue from then on. */
     queue_outputs.clock_s = read_clock;
     queue_outputs.upload = upload_event;
     queue_outputs.on_dropped = report_queue_full;
     event_queue_init(&event_queue, queue_outputs);
+
+    netpie_status_queue = xQueueCreate(1, sizeof(NetpieStatusItem));
+    event_handoff = xQueueCreate(EVENT_HANDOFF_CAPACITY, sizeof(NetpieEventItem));
+    bool netpie_started = false;
+    if (netpie_status_queue == nullptr || event_handoff == nullptr) {
+        Serial.println("# NETPIE queue creation failed");
+    } else if (xTaskCreate(netpie_mqtt_task, "netpie_mqtt",
+                           NETPIE_TASK_STACK_BYTES, nullptr,
+                           NETPIE_TASK_PRIORITY, nullptr) != pdPASS) {
+        Serial.println("# NETPIE MQTT task creation failed");
+    } else {
+        netpie_started = true;
+    }
+    if (!netpie_started) {
+        /* Null queues make forward_status() and queue_event() drop. */
+        if (netpie_status_queue != nullptr) {
+            vQueueDelete(netpie_status_queue);
+            netpie_status_queue = nullptr;
+        }
+        if (event_handoff != nullptr) {
+            vQueueDelete(event_handoff);
+            event_handoff = nullptr;
+        }
+    }
 
     telegram_alert_queue = xQueueCreate(TELEGRAM_QUEUE_CAPACITY,
                                         sizeof(TelegramAlertItem));
@@ -563,6 +725,6 @@ void loop()
         bridge_link_feed(&usb_link, (uint8_t)Serial.read());
     }
     report_wifi_changes();
-    /* At most one upload per pass, so the UART is read again soon. */
-    event_queue_tick(&event_queue, (uint32_t)millis());
+    /* Event uploads run on netpie_mqtt_task, so loop() never waits on the
+     * network. */
 }
