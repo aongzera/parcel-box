@@ -20,8 +20,8 @@ static void test_should_send_alerts_for_expected_outcomes(void)
 
 static void test_delivered_alert_message_with_known_time(void)
 {
-    /* 1794148325 = 2026-11-08T14:32:05Z -> 14:32 */
-    EventTime time = event_time_from_clock(1794148325);
+    /* 1794123125 = 2026-11-08T07:32:05Z -> 14:32 Thai time (UTC+7) */
+    EventTime time = event_time_from_clock(1794123125);
     char text[TELEGRAM_ALERT_MESSAGE_MAX];
 
     CHECK(telegram_alert_format_message(BRIDGE_DELIVERED, time, text, sizeof(text)));
@@ -30,8 +30,8 @@ static void test_delivered_alert_message_with_known_time(void)
 
 static void test_collected_alert_message_with_known_time(void)
 {
-    /* 1794161100 = 2026-11-08T18:05:00Z -> 18:05 */
-    EventTime time = event_time_from_clock(1794161100);
+    /* 1794135900 = 2026-11-08T11:05:00Z -> 18:05 Thai time (UTC+7) */
+    EventTime time = event_time_from_clock(1794135900);
     char text[TELEGRAM_ALERT_MESSAGE_MAX];
 
     CHECK(telegram_alert_format_message(BRIDGE_COLLECTED, time, text, sizeof(text)));
@@ -40,12 +40,42 @@ static void test_collected_alert_message_with_known_time(void)
 
 static void test_opened_occupied_alert_message_with_known_time(void)
 {
-    /* 1794129120 = 2026-11-08T09:12:00Z -> 09:12 */
-    EventTime time = event_time_from_clock(1794129120);
+    /* 1794103920 = 2026-11-08T02:12:00Z -> 09:12 Thai time (UTC+7) */
+    EventTime time = event_time_from_clock(1794103920);
     char text[TELEGRAM_ALERT_MESSAGE_MAX];
 
     CHECK(telegram_alert_format_message(BRIDGE_OPENED_OCCUPIED, time, text, sizeof(text)));
     CHECK(strcmp(text, "⚠️ Box opened, a parcel is still inside (09:12)") == 0);
+}
+
+static void test_thai_time_midnight_wraparound(void)
+{
+    char text[TELEGRAM_ALERT_MESSAGE_MAX];
+
+    /* 1794157199 = 2026-11-08T16:59:59Z -> 23:59 Thai time */
+    EventTime before_midnight = event_time_from_clock(1794157199);
+    CHECK(telegram_alert_format_message(BRIDGE_DELIVERED, before_midnight, text, sizeof(text)));
+    CHECK(strcmp(text, "📦 Parcel delivered at 23:59") == 0);
+
+    /* 1794157200 = 2026-11-08T17:00:00Z -> 00:00 Thai time */
+    EventTime at_midnight = event_time_from_clock(1794157200);
+    CHECK(telegram_alert_format_message(BRIDGE_DELIVERED, at_midnight, text, sizeof(text)));
+    CHECK(strcmp(text, "📦 Parcel delivered at 00:00") == 0);
+
+    /* 1794180600 = 2026-11-08T23:30:00Z -> 06:30 Thai time */
+    EventTime after_midnight = event_time_from_clock(1794180600);
+    CHECK(telegram_alert_format_message(BRIDGE_COLLECTED, after_midnight, text, sizeof(text)));
+    CHECK(strcmp(text, "📭 Parcels collected at 06:30") == 0);
+
+    /* EVENT_TIME_SANE_MAX = 9999-12-31T23:59:59Z -> 06:59 Thai time, no overflow */
+    EventTime max_sane = event_time_from_clock(EVENT_TIME_SANE_MAX);
+    CHECK(telegram_alert_format_message(BRIDGE_OPENED_OCCUPIED, max_sane, text, sizeof(text)));
+    CHECK(strcmp(text, "⚠️ Box opened, a parcel is still inside (06:59)") == 0);
+
+    /* Past EVENT_TIME_SANE_MAX must be treated as unknown */
+    EventTime past_max = { true, EVENT_TIME_SANE_MAX + 1 };
+    CHECK(telegram_alert_format_message(BRIDGE_DELIVERED, past_max, text, sizeof(text)));
+    CHECK(strcmp(text, "📦 Parcel delivered") == 0);
 }
 
 static void test_alerts_with_unknown_time_omit_time_gracefully(void)
@@ -152,6 +182,7 @@ int main(void)
     RUN_TEST(test_delivered_alert_message_with_known_time);
     RUN_TEST(test_collected_alert_message_with_known_time);
     RUN_TEST(test_opened_occupied_alert_message_with_known_time);
+    RUN_TEST(test_thai_time_midnight_wraparound);
     RUN_TEST(test_alerts_with_unknown_time_omit_time_gracefully);
     RUN_TEST(test_alerts_with_unsynced_boot_time_never_show_1970);
     RUN_TEST(test_opened_empty_produces_no_message);

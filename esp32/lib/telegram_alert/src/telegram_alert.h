@@ -38,6 +38,9 @@ extern "C" {
 /* Maximum length of the full Telegram sendMessage URL, including NUL. */
 #define TELEGRAM_ALERT_URL_MAX 512
 
+/* Offset from UTC for user-facing Alert timestamps: Thai time (UTC+7). */
+#define TELEGRAM_ALERT_TZ_OFFSET_S (7 * 3600LL)
+
 /**
  * Returns true if the given outcome triggers a Telegram alert.
  * DELIVERED, COLLECTED, and OPENED_OCCUPIED trigger alerts.
@@ -47,7 +50,8 @@ bool telegram_alert_should_send(BridgeOutcome outcome);
 
 /**
  * Formats a plain-language message for the given outcome and time.
- * If time is known (NTP synced), includes the time formatted as HH:MM UTC.
+ * If time is known (NTP synced), includes the time formatted as HH:MM in
+ * Thai time (UTC+7).
  * If time is unknown, omits the time without printing 1970.
  *
  * Returns true if formatted successfully, false if the outcome does not

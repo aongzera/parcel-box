@@ -39,7 +39,8 @@ bool telegram_alert_format_message(BridgeOutcome outcome,
     unsigned hours = 0;
     unsigned minutes = 0;
     if (has_time) {
-        int64_t seconds = time.unix_s % 86400;
+        int64_t local_s = time.unix_s + TELEGRAM_ALERT_TZ_OFFSET_S;
+        int64_t seconds = local_s % 86400;
         hours = (unsigned)(seconds / 3600);
         minutes = (unsigned)((seconds / 60) % 60);
     }
