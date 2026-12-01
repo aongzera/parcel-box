@@ -170,7 +170,7 @@ You can pretend to be the STM32. Open the serial monitor and type protocol lines
 
 ## 6. Working on the Dashboard (NETPIE portal)
 
-The Dashboard is built in the NETPIE portal (Console → Dashboard): no code and nothing to install. Follow [docs/guides/dashboard.md](docs/guides/dashboard.md). After changing it, export it (**⋯ → Export**) and commit the file as `cloud/dashboard.json`, so it can be rebuilt (**⋯ → Import**) if the portal copy is lost.
+The Dashboard is built in the NETPIE portal (Console → Dashboard): no code and nothing to install. Follow [docs/guides/dashboard.md](docs/guides/dashboard.md). After changing it, export it (**⋯ → Export**) and commit the file as `cloud/freeboard.json`, so it can be rebuilt (**⋯ → Import**) if the portal copy is lost.
 
 You need to be added to the NETPIE project first. Ask the code owner.
 
