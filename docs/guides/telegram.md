@@ -135,9 +135,11 @@ This part is code, built with Claude Code. Here's what happens, so everyone can 
 
 1. The STM32 decides an Event happened and sends `EVT,7,DELIVERED*70` to the ESP32 over the wire between them. The `*70` is its checksum, so a line garbled on the wire is dropped and sent again. Lines you type in the ESP32's USB serial monitor, as in the table below, need none.
 2. The ESP32 saves it to NETPIE, then checks the type. It's **not** OPENED_EMPTY, so it alerts.
-3. The ESP32 turns it into friendly text: "📦 Parcel delivered at 14:32".
-4. The ESP32 calls the same `sendMessage` address you used in step 4, over secure HTTPS.
-5. If Telegram can't be reached (no internet), the ESP32 **doesn't freeze**. Saving to NETPIE still happens.
+3. The ESP32 turns it into friendly text in Thai time (UTC+7): "📦 Parcel delivered at 14:32".
+4. A background FreeRTOS task on the ESP32 calls the same `sendMessage` address you used in step 4, over HTTPS, without blocking the STM32 UART link.
+5. If Telegram can't be reached (no internet), the ESP32 **doesn't freeze**. Saving to NETPIE still happens, and offline Alerts wait in a small queue until WiFi returns.
+
+> **TLS certificate trade-off:** The ESP32 uses `WiFiClientSecure::setInsecure()` (encrypted TLS without verifying the server certificate). Pinning Telegram's root CA with `setCACert()` rejects certificates whenever an Alert fires before NTP syncs (while the RTC clock still reads 1970) and can break if Telegram rotates its root CA. This trade-off is acceptable for a lab demo; a production Box should sync NTP first and verify against a CA bundle or pinned root CA.
 
 **How to test it** without the STM32: plug in the ESP32, open its serial monitor, and type:
 

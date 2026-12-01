@@ -30,7 +30,15 @@
  *   # NETPIE connected / # NETPIE disconnected / # NETPIE connect failed (rc=n)
  *   # NETPIE shadow {"data":{...}}
  *                   a Box status or lastSeenAt update written to the NETPIE
- *                   Device Shadow (@shadow/data/update)
+ *                   Device Shadow (@shadow/data/update) from the background
+ *                   NETPIE MQTT task (runs off loop() so DNS/TCP/MQTT never
+ *                   blocks STM32 UART reads)
+ *   # Telegram alert sent / # Telegram alert failed (HTTP <code>)
+ *                   background Telegram Alert task outcome (runs off loop()
+ *                   so HTTPS never blocks STM32 UART reads)
+ *   # Telegram queue full: dropped alert
+ *                   the Telegram Alert queue was full, so its oldest Alert
+ *                   was dropped
  *   # WiFi connected / # WiFi disconnected
  *
  * A UART receive error on the STM32 link drops every line from the STM32
@@ -41,18 +49,24 @@
  * a lost byte on its own: "EVT,90,DELIVERED" and "EVT,9,DELIVERED" have
  * the same CRC. The STM32 resends what matters.
  *
- * WiFi, NTP and NETPIE MQTT start without waiting and reconnect by
- * themselves on a non-blocking timer. The ACKs never wait for them:
- * bridge_link ACKs each EVT before handing it on, and neither the queue
- * nor the Shadow sync talks to the STM32, so the STM32's outbox keeps
- * moving while the ESP32 is offline.
+ * WiFi and NTP start without waiting, while NETPIE MQTT and Telegram Alerts
+ * run in dedicated FreeRTOS tasks off loop(). The ACKs never wait for them:
+ * bridge_link ACKs each EVT before handing it on, and neither the queue,
+ * the Shadow sync, nor Telegram talks to the STM32, so the STM32's outbox
+ * keeps moving while the ESP32 is offline.
  *
  * The Event upload is a stub until #8 (NETPIE): it only prints the
  * "# upload ..." line, and succeeds only while WiFi is connected.
  */
 #include <Arduino.h>
+#include <HTTPClient.h>
 #include <PubSubClient.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
 
 #include <atomic>
 #include <time.h>
@@ -62,11 +76,15 @@
 #include "event_time.h"
 #include "secrets.h"
 #include "shadow_status.h"
+#include "telegram_alert.h"
 
 /* UART1 to the STM32, 115200 8N1 (docs/pinmap.md). */
 static const int STM32_RX_PIN = 18;   /* from Nucleo D8 (PA9, TX) */
 static const int STM32_TX_PIN = 17;   /* to Nucleo D2 (PA10, RX) */
 static const unsigned long LINK_BAUD = 115200;
+/* Raised from the 256-byte default before Serial1.begin() as defense-in-depth
+ * against brief scheduling stalls in loop(). */
+static const size_t STM32_RX_BUFFER_BYTES = 1024;
 
 static BridgeLink stm32_link;   /* lines from the STM32 */
 static BridgeLink usb_link;     /* lines typed in the serial monitor */
@@ -97,22 +115,37 @@ static void pass_on_stm32_receive_error()
     }
 }
 
-/* NETPIE 2020 MQTT broker (product.md section 5, ADR 0003). Short TCP and
- * socket timeouts keep a dead broker or half-up WiFi from stalling the UART
- * loop for long, so ACKs keep flowing to the STM32. */
+/* NETPIE 2020 MQTT broker (product.md section 5, ADR 0003). Connect, keepalive,
+ * and Shadow publishes run in netpie_mqtt_task so DNS lookups, TCP connects,
+ * and CONNACK waits never stall loop() from draining the STM32 UART. #8 should
+ * also run Event Shadow uploads on netpie_mqtt_task so PubSubClient is only
+ * ever touched from one task. */
 static const char *NETPIE_HOST = "mqtt.netpie.io";
 static const uint16_t NETPIE_PORT = 1883;
 static const uint32_t NETPIE_TCP_CONNECT_TIMEOUT_MS = 2000;
 static const uint16_t NETPIE_SOCKET_TIMEOUT_S = 2;
 static const uint32_t NETPIE_RECONNECT_INTERVAL_MS = 5000;
+/* Stack size in bytes (portSTACK_TYPE is uint8_t on ESP32-S3): plain TCP
+ * MQTT, Shadow JSON formatting, and Serial.printf fit comfortably in 6 KiB. */
+static const uint32_t NETPIE_TASK_STACK_BYTES = 6144;
+static const UBaseType_t NETPIE_TASK_PRIORITY = 1;
+static const TickType_t NETPIE_TASK_POLL_TICKS = pdMS_TO_TICKS(50);
 
+struct NetpieStatusItem {
+    BridgeStatus status;
+};
+
+static QueueHandle_t netpie_status_queue = nullptr;
+
+/* Owned exclusively by netpie_mqtt_task after setup() initializes them. */
 static WiFiClient netpie_tcp;
 static PubSubClient mqtt(netpie_tcp);
 static bool mqtt_was_connected = false;
 static bool mqtt_reconnect_waiting = false;
 static uint32_t mqtt_last_attempt_ms = 0;
 
-/* Box status and lastSeenAt sync to NETPIE's Device Shadow (lib/shadow_status). */
+/* Box status and lastSeenAt sync to NETPIE's Device Shadow (lib/shadow_status),
+ * owned exclusively by netpie_mqtt_task after setup(). */
 static ShadowStatus shadow_status;
 
 static void reply_to_stm32(void *, const char *line)
@@ -141,19 +174,146 @@ static void report_dropped_line(void *)
 /* Events from both links, waiting to be uploaded (lib/event_queue). */
 static EventQueue event_queue;
 
-/* The link calls this the moment an EVT line arrives, after it has ACKed
- * it, so the queue stamps the Event with its arrival time. */
-static void queue_event(void *, BridgeEvent event)
-{
-    Serial.printf("# queued EVT,%lu,%s\n", (unsigned long)event.seq,
-                  bridge_outcome_name(event.outcome));
-    event_queue_push(&event_queue, event);
-}
-
 /* Seconds since 1970 once NTP has synced; before that, since boot. */
 static int64_t read_clock(void *)
 {
     return (int64_t)time(nullptr);
+}
+
+/* Telegram Alert delivery runs in its own FreeRTOS task so TLS handshakes
+ * and HTTP requests never block loop() from draining the STM32 UART. */
+struct TelegramAlertItem {
+    BridgeOutcome outcome;
+    EventTime time;
+};
+
+static const UBaseType_t TELEGRAM_QUEUE_CAPACITY = 16;
+/* Stack size in bytes (portSTACK_TYPE is uint8_t on ESP32-S3): mbedTLS
+ * handshakes require >= 8192 bytes of stack. */
+static const uint32_t TELEGRAM_TASK_STACK_BYTES = 10240;
+static const UBaseType_t TELEGRAM_TASK_PRIORITY = 1;
+static const unsigned long TELEGRAM_HANDSHAKE_TIMEOUT_S = 5;
+static const uint32_t TELEGRAM_CONNECT_TIMEOUT_MS = 5000;
+static const uint16_t TELEGRAM_HTTP_TIMEOUT_MS = 5000;
+
+static QueueHandle_t telegram_alert_queue = nullptr;
+static SemaphoreHandle_t telegram_queue_mutex = nullptr;
+
+/* Enqueues a Telegram Alert non-blockingly for accepted Events that warrant
+ * one. Called once per unique Event from queue_event(), never on NETPIE
+ * upload retries. */
+static void enqueue_telegram_alert(BridgeOutcome outcome, EventTime time)
+{
+    if (!telegram_alert_should_send(outcome) ||
+        telegram_alert_queue == nullptr ||
+        telegram_queue_mutex == nullptr) {
+        return;
+    }
+
+    TelegramAlertItem item = { outcome, time };
+    bool dropped_alert = false;
+
+    /* Guard only 0-tick queue mutations so keep-newest overflow cannot race
+     * with telegram_alert_task()'s receive. No blocking I/O occurs under
+     * this mutex, so loop() never blocks on WiFi/TLS/HTTP. */
+    if (xSemaphoreTake(telegram_queue_mutex, portMAX_DELAY) == pdPASS) {
+        if (xQueueSend(telegram_alert_queue, &item, 0) != pdPASS) {
+            /* Keep-newest policy matching event_queue: drop oldest, push newest. */
+            TelegramAlertItem dropped;
+            if (xQueueReceive(telegram_alert_queue, &dropped, 0) == pdPASS) {
+                dropped_alert = true;
+            }
+            if (xQueueSend(telegram_alert_queue, &item, 0) != pdPASS) {
+                dropped_alert = true;
+            }
+        }
+        xSemaphoreGive(telegram_queue_mutex);
+    }
+
+    if (dropped_alert) {
+        Serial.println("# Telegram queue full: dropped alert");
+    }
+}
+
+/* Sends a plain-language Telegram Alert over HTTPS (docs/guides/telegram.md).
+ * Runs on telegram_alert_task with bounded timeouts so a failed or stalled
+ * request logs and moves on without hanging or crashing. */
+static void send_telegram_alert(BridgeOutcome outcome, EventTime time)
+{
+    if (TELEGRAM_BOT_TOKEN[0] == '\0' || TELEGRAM_CHAT_ID[0] == '\0') {
+        Serial.println("# Telegram alert: missing bot token or chat ID");
+        return;
+    }
+
+    char message[TELEGRAM_ALERT_MESSAGE_MAX];
+    if (!telegram_alert_format_message(outcome, time, message, sizeof(message))) {
+        Serial.println("# Telegram alert: failed to format message");
+        return;
+    }
+
+    char url[TELEGRAM_ALERT_URL_MAX];
+    if (!telegram_alert_build_url(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, message, url, sizeof(url))) {
+        Serial.println("# Telegram alert: failed to build URL");
+        return;
+    }
+
+    WiFiClientSecure client;
+    /* Skip TLS certificate validation: mbedTLS rejects certificates before
+     * NTP sync (RTC starts at 1970) and a pinned CA would break if Telegram
+     * rotates its root CA. See docs/guides/telegram.md. */
+    client.setInsecure();
+    client.setHandshakeTimeout(TELEGRAM_HANDSHAKE_TIMEOUT_S);
+    client.setConnectionTimeout(TELEGRAM_CONNECT_TIMEOUT_MS);
+
+    HTTPClient http;
+    http.setReuse(false);
+    http.setConnectTimeout(TELEGRAM_CONNECT_TIMEOUT_MS);
+    http.setTimeout(TELEGRAM_HTTP_TIMEOUT_MS);
+
+    if (!http.begin(client, url)) {
+        Serial.println("# Telegram alert: HTTP begin failed");
+        return;
+    }
+
+    int code = http.GET();
+    if (code == HTTP_CODE_OK) {
+        Serial.println("# Telegram alert sent");
+    } else {
+        Serial.printf("# Telegram alert failed (HTTP %d)\n", code);
+    }
+    http.end();
+}
+
+static void telegram_alert_task(void *)
+{
+    for (;;) {
+        TelegramAlertItem item;
+        if (xQueuePeek(telegram_alert_queue, &item, portMAX_DELAY) != pdPASS) {
+            continue;
+        }
+        while (WiFi.status() != WL_CONNECTED) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
+        bool have_item = false;
+        if (xSemaphoreTake(telegram_queue_mutex, portMAX_DELAY) == pdPASS) {
+            have_item = (xQueueReceive(telegram_alert_queue, &item, 0) == pdPASS);
+            xSemaphoreGive(telegram_queue_mutex);
+        }
+        if (have_item) {
+            send_telegram_alert(item.outcome, item.time);
+        }
+    }
+}
+
+/* The link calls this the moment an EVT line arrives, after it has ACKed
+ * it, so the Event and its Alert are stamped once with the arrival time. */
+static void queue_event(void *, BridgeEvent event)
+{
+    EventTime arrived = event_time_from_clock(read_clock(nullptr));
+    Serial.printf("# queued EVT,%lu,%s\n", (unsigned long)event.seq,
+                  bridge_outcome_name(event.outcome));
+    event_queue_push(&event_queue, event);
+    enqueue_telegram_alert(event.outcome, arrived);
 }
 
 /* A stub until #8. The real NETPIE Shadow write goes here: one Event per call,
@@ -209,12 +369,27 @@ static bool publish_shadow_status(void *, const char *payload)
 
 static void forward_status(void *, BridgeStatus status)
 {
-    shadow_status_on_sts(&shadow_status, status, (uint32_t)millis());
+    if (netpie_status_queue == nullptr) {
+        return;
+    }
+    NetpieStatusItem item = { status };
+    /* Length-1 queue + overwrite: strictly non-blocking (0 ticks) and atomic
+     * inside FreeRTOS, so loop() never stalls and netpie_mqtt_task always gets
+     * the latest Box status even while mqtt.connect() is in progress. */
+    (void)xQueueOverwrite(netpie_status_queue, &item);
 }
 
-/* Keep the MQTT connection to NETPIE alive without blocking when WiFi or
- * the broker is down. Reconnect attempts wait NETPIE_RECONNECT_INTERVAL_MS
- * after a failure or unexpected drop, and fire at once when WiFi comes back. */
+static void drain_status_queue()
+{
+    NetpieStatusItem item;
+    while (xQueueReceive(netpie_status_queue, &item, 0) == pdPASS) {
+        shadow_status_on_sts(&shadow_status, item.status, (uint32_t)millis());
+    }
+}
+
+/* Runs on netpie_mqtt_task. Keeps the MQTT connection to NETPIE alive;
+ * reconnect attempts wait NETPIE_RECONNECT_INTERVAL_MS after a failure or
+ * unexpected drop, and fire at once when WiFi comes back. */
 static void maintain_mqtt(uint32_t now_ms)
 {
     if (WiFi.status() != WL_CONNECTED) {
@@ -259,10 +434,25 @@ static void maintain_mqtt(uint32_t now_ms)
         shadow_status_on_connect(&shadow_status);
     } else {
         /* Stamp after mqtt.connect() returns so a slow DNS or TCP timeout
-         * never shrinks or skips the 5 s window for UART reads and ACKs. */
+         * never shrinks or skips the 5 s reconnect backoff window. */
         mqtt_last_attempt_ms = (uint32_t)millis();
         mqtt_reconnect_waiting = true;
         Serial.printf("# NETPIE connect failed (rc=%d)\n", mqtt.state());
+    }
+}
+
+static void netpie_mqtt_task(void *)
+{
+    for (;;) {
+        NetpieStatusItem item;
+        if (xQueueReceive(netpie_status_queue, &item, NETPIE_TASK_POLL_TICKS) == pdPASS) {
+            shadow_status_on_sts(&shadow_status, item.status, (uint32_t)millis());
+        }
+        maintain_mqtt((uint32_t)millis());
+        /* Pick up any STS that arrived while maintain_mqtt() was blocked in
+         * DNS, TCP connect, or CONNACK before publishing to the Shadow. */
+        drain_status_queue();
+        shadow_status_tick(&shadow_status, (uint32_t)millis());
     }
 }
 
@@ -274,6 +464,7 @@ void setup()
     ShadowStatusOutputs shadow_outputs = {};
 
     Serial.begin(LINK_BAUD);
+    Serial1.setRxBufferSize(STM32_RX_BUFFER_BYTES);
     Serial1.begin(LINK_BAUD, SERIAL_8N1, STM32_RX_PIN, STM32_TX_PIN);
     Serial1.onReceiveError(note_stm32_receive_error);
 
@@ -293,10 +484,44 @@ void setup()
     shadow_outputs.publish = publish_shadow_status;
     shadow_status_init(&shadow_status, shadow_outputs);
 
+    netpie_status_queue = xQueueCreate(1, sizeof(NetpieStatusItem));
+    if (netpie_status_queue == nullptr) {
+        Serial.println("# NETPIE status queue creation failed");
+    } else if (xTaskCreate(netpie_mqtt_task, "netpie_mqtt",
+                           NETPIE_TASK_STACK_BYTES, nullptr,
+                           NETPIE_TASK_PRIORITY, nullptr) != pdPASS) {
+        Serial.println("# NETPIE MQTT task creation failed");
+        vQueueDelete(netpie_status_queue);
+        netpie_status_queue = nullptr;
+    }
+
     queue_outputs.clock_s = read_clock;
     queue_outputs.upload = upload_event;
     queue_outputs.on_dropped = report_queue_full;
     event_queue_init(&event_queue, queue_outputs);
+
+    telegram_alert_queue = xQueueCreate(TELEGRAM_QUEUE_CAPACITY,
+                                        sizeof(TelegramAlertItem));
+    telegram_queue_mutex = xSemaphoreCreateMutex();
+    if (telegram_alert_queue == nullptr || telegram_queue_mutex == nullptr) {
+        Serial.println("# Telegram alert queue creation failed");
+        if (telegram_alert_queue != nullptr) {
+            vQueueDelete(telegram_alert_queue);
+            telegram_alert_queue = nullptr;
+        }
+        if (telegram_queue_mutex != nullptr) {
+            vSemaphoreDelete(telegram_queue_mutex);
+            telegram_queue_mutex = nullptr;
+        }
+    } else if (xTaskCreate(telegram_alert_task, "telegram_alert",
+                           TELEGRAM_TASK_STACK_BYTES, nullptr,
+                           TELEGRAM_TASK_PRIORITY, nullptr) != pdPASS) {
+        Serial.println("# Telegram alert task creation failed");
+        vQueueDelete(telegram_alert_queue);
+        telegram_alert_queue = nullptr;
+        vSemaphoreDelete(telegram_queue_mutex);
+        telegram_queue_mutex = nullptr;
+    }
 
     from_stm32.write_line = reply_to_stm32;
     from_stm32.on_event = queue_event;
@@ -338,10 +563,6 @@ void loop()
         bridge_link_feed(&usb_link, (uint8_t)Serial.read());
     }
     report_wifi_changes();
-    maintain_mqtt((uint32_t)millis());
-    /* Re-read millis() after maintain_mqtt() so a blocking connect/loop
-     * doesn't pass a stale timestamp to the Shadow throttle or retry timers. */
-    shadow_status_tick(&shadow_status, (uint32_t)millis());
     /* At most one upload per pass, so the UART is read again soon. */
     event_queue_tick(&event_queue, (uint32_t)millis());
 }
