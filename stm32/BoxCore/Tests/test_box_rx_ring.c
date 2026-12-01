@@ -79,7 +79,7 @@ static void test_received_bytes_reach_the_reader_in_order(void)
     Rig rig;
     start(&rig);
 
-    put(&rig, "ACK,1*6E\r\nACK,2*49\n");
+    put(&rig, "ACK,1*6>\r\nACK,2*49\n");
     drain(&rig);
 
     CHECK_EQ_INT(2, rig.ack_count);
@@ -92,7 +92,7 @@ static void test_the_first_line_into_a_fresh_ring_is_read(void)
     Rig rig;
     start(&rig);
 
-    put(&rig, "ACK,1*6E\n");   /* the ESP32's first reply after a boot */
+    put(&rig, "ACK,1*6>\n");   /* the ESP32's first reply after a boot */
     drain(&rig);
 
     CHECK_EQ_INT(1, rig.ack_count);
@@ -104,11 +104,11 @@ static void test_a_loss_drops_the_line_it_falls_in(void)
     Rig rig;
     start(&rig);
 
-    /* A loss in the second "ACK,1*6E": what arrived still checks out, but
+    /* A loss in the second "ACK,1*6>": what arrived still checks out, but
      * the line must be dropped all the same. */
-    put(&rig, "ACK,1*6E\nACK,1");
+    put(&rig, "ACK,1*6>\nACK,1");
     box_rx_ring_note_loss(&rig.ring);
-    put(&rig, "*6E\nACK,3*54\n");
+    put(&rig, "*6>\nACK,3*54\n");
     drain(&rig);
 
     CHECK_EQ_INT(2, rig.ack_count);
@@ -124,7 +124,7 @@ static void test_a_loss_before_the_first_byte_drops_a_stale_line_tail(void)
     /* Receiving starts mid-line: the line's start went by before, and the
      * tail that is left could even check out as a line of its own. */
     box_rx_ring_note_loss(&rig.ring);
-    put(&rig, "ACK,5*1A\nACK,124*17\n");
+    put(&rig, "ACK,5*1:\nACK,124*17\n");
     drain(&rig);
 
     CHECK_EQ_INT(1, rig.ack_count);
@@ -140,13 +140,13 @@ static void test_bytes_that_find_the_ring_full_are_lost_and_their_line_dropped(v
     /* 13 lines of 9 bytes and three empty lines are 120 entries; "ACK,123*"
      * then fills the ring, so the "44" of "ACK,123*44" finds it full. */
     for (i = 0; i < 13; i++) {
-        put(&rig, "ACK,1*6E\n");
+        put(&rig, "ACK,1*6>\n");
     }
     put(&rig, "\n\n\nACK,123*44");
     drain(&rig);
     /* The "\n" arrives once there is room again. It must not end the line
      * as "ACK,123*", or anything else. */
-    put(&rig, "\nACK,5*1A\n");
+    put(&rig, "\nACK,5*1:\n");
     drain(&rig);
 
     CHECK_EQ_INT(14, rig.ack_count);
@@ -159,7 +159,7 @@ static void test_a_drain_stops_at_the_bytes_that_were_waiting_when_it_began(void
 {
     Rig rig;
     start(&rig);
-    rig.arrives_during_line = "ACK,8*9B\n";
+    rig.arrives_during_line = "ACK,8*9;\n";
 
     put(&rig, "ACK,7*20\n");
     drain(&rig);

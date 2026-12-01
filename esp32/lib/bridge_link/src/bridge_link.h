@@ -22,24 +22,24 @@
  * resent within 1 s and STS repeats, but a garbled EVT that read as a
  * higher number would make the real Events below it look like resends.
  *
- * Checksums: every line, both ways, is `<body>*HH`, where HH is the CRC-8
- * of every byte of <body> in two hex digits (product.md section 5): the
- * polynomial 0x1D (x^8 + x^4 + x^3 + x^2 + 1), initial value 0x00, most
- * significant bit first, no final XOR. 115200 8N1 has no parity, so
- * without it one flipped bit could turn EVT,12 into EVT,92 ('1' ^ 0x08 is
- * '9') and make Events 13 to 92 look like resends. An XOR would miss the
- * same bit flipped in two bytes. 0x1D is primitive, so the CRC only
- * repeats after 255 bits, and the longest line (248 bits with its CRC) is
- * shorter: one flipped bit is always caught, and so are two inside the
- * body. The hex digits weaken this: one flipped bit in a check character
- * can change the value by more than one bit, so a few pairs of one body
- * bit plus one hex-digit bit get through. The only one that could raise
- * an Event number needs a seq of 100,000,000 or more. Issue #32 will
- * change the encoding so that every 2-bit error is caught. A line is kept only if it ends in a "*" and two hex digits that
- * match the CRC-8 of every byte before that "*". One with no checksum, or
- * a wrong or malformed one, is dropped like a garbled line: no reply, and
- * on_dropped(). Upper- and lowercase hex are both read; replies are always
- * sent in uppercase. After bridge_link_allow_lines_without_checksum(), a
+ * Checksums: every line, both ways, is `<body>*cc`, where cc is the CRC-8
+ * of every byte of <body> in two check characters, the high half then the
+ * low half, each written as 0x30 + its value ("0" to "9", then ":;<=>?")
+ * (product.md section 5): the polynomial 0x1D (x^8 + x^4 + x^3 + x^2 +
+ * 1), initial value 0x00, most significant bit first, no final XOR.
+ * 115200 8N1 has no parity, so without it one flipped bit could turn
+ * EVT,12 into EVT,92 ('1' ^ 0x08 is '9') and make Events 13 to 92 look
+ * like resends. An XOR would miss the same bit flipped in two bytes. 0x1D
+ * is primitive, so the CRC only repeats after 255 bits, and the longest
+ * line (248 bits with its CRC) is shorter: any one or two flipped bits in
+ * the body and the CRC value are caught. The check characters keep that
+ * (issue #32): a flipped bit in one either changes exactly one bit of the
+ * value or takes it outside "0" to "?". Hex would not: one flipped bit can
+ * turn "D" into "E", three bits of the value. A line is kept only if it
+ * ends in a "*" and two check characters that match the CRC-8 of every
+ * byte before that "*". One with no checksum, or a wrong or malformed one
+ * (hex included), is dropped like a garbled line: no reply, and
+ * on_dropped(). After bridge_link_allow_lines_without_checksum(), a
  * line with no "*" at all is read as a whole body too, so a person can
  * type `BOOT` or `EVT,1,DELIVERED`; a line with a "*" must still check
  * out. Replies always carry a checksum.
@@ -94,10 +94,10 @@ extern "C" {
 #endif
 
 /* The longest line kept, not counting its "\r\n". The longest the STM32
- * sends is "EVT,4294967295,OPENED_OCCUPIED*HH" (33). */
+ * sends is "EVT,4294967295,OPENED_OCCUPIED*cc" (33). */
 #define BRIDGE_LINK_LINE_MAX 36
 
-/* Room for the longest reply, "ACK,4294967295*HH\n" (18), and its NUL. */
+/* Room for the longest reply, "ACK,4294967295*cc\n" (18), and its NUL. */
 #define BRIDGE_LINK_REPLY_MAX 20
 
 /* The outcome of a Lid cycle (product.md section 4). */

@@ -9,7 +9,7 @@ The Smart Parcel Box: an Embedded System Lab final project (STM32 + ESP32-S3) th
 | [product.md](product.md) | The project overview, architecture and UART protocol |
 | [GLOSSARY.md](GLOSSARY.md) | The exact meaning of words like Lid cycle, Delivery and Collection |
 | [docs/pinmap.md](docs/pinmap.md) | What wire goes where |
-| [docs/guides/](docs/guides/) | Beginner guides: [Firebase](docs/guides/firebase.md), [Dashboard](docs/guides/dashboard.md), [Telegram](docs/guides/telegram.md) |
+| [docs/guides/](docs/guides/) | Beginner guides: [NETPIE](docs/guides/netpie.md), [Dashboard (Freeboard)](docs/guides/dashboard.md), [Telegram](docs/guides/telegram.md) |
 | [docs/adr/](docs/adr/) | Why we made the big decisions |
 | [AGENTS.md](AGENTS.md) | Instructions for AI coding agents |
 | [Issues](https://github.com/aongzera/parcel-box/issues) | The task list; the spec is issue #1 |
@@ -37,12 +37,12 @@ git pull
 parcel-box/
 ├── stm32/      STM32CubeIDE project for the NUCLEO-F411RE (all the Box logic)
 ├── esp32/      PlatformIO project for the ESP32-S3 (WiFi bridge)
-├── cloud/      Dashboard web page + Firebase rules
+├── cloud/      Exported NETPIE Freeboard (the Dashboard)
 ├── docs/       ADRs, pin map, test checklists
 └── Makefile    `make test` runs the Box logic tests on your PC
 ```
 
-> Some folders don't exist yet. Each one is created by the ticket that builds it: `stm32/` by #5 and #7, `esp32/` and `cloud/` by #6.
+> Some folders don't exist yet. Each one is created by the ticket that builds it: `stm32/` by #5 and #7, `esp32/` by #6, and `cloud/` by #34.
 
 ## 3. Install the tools
 
@@ -52,7 +52,7 @@ You only need the tools for the part you're working on.
 |---|---|
 | STM32 firmware | [STM32CubeIDE](https://www.st.com/en/development-tools/stm32cubeide.html) (free; needs an ST account to download). It also brings the ARM compiler and the flasher if you want to build from a terminal with `make` (see section 7). |
 | ESP32 firmware | [VS Code](https://code.visualstudio.com/) + the **PlatformIO IDE** extension. Antigravity also works, since it is based on VS Code. |
-| Dashboard / Firebase | [Node.js LTS](https://nodejs.org/), then `npm install -g firebase-tools` |
+| Dashboard (NETPIE Freeboard) | Nothing: a web browser and a NETPIE account ([portal.netpie.io](https://portal.netpie.io)) |
 | Running the PC tests | `gcc` and `make` (see section 7) |
 | Watching serial output | Built into PlatformIO, or [PuTTY](https://www.putty.org/) / Tera Term |
 
@@ -126,9 +126,9 @@ make -C stm32 flash ARM_PREFIX=<as above> PROGRAMMER=C:/ST/STM32CubeIDE_1.19.0/S
 The STM32 prints every line it sends to the ESP32 over the USB cable too (see the [pin map](docs/pinmap.md)).
 1. Find the COM port: Windows Device Manager → Ports → **STMicroelectronics STLink Virtual COM Port (COMx)**.
 2. Open it at **115200** baud, 8N1, in PuTTY or Tera Term. In CubeIDE you can use **Window → Show View → Terminal**, then open a Serial terminal.
-3. Press the black RESET button. You'll see a boot line starting with `#` (only on this port, never sent to the ESP32), then, about 2 s later (with the Lid closed; if it's open, the first STS comes once it closes and settles), the first `STS,...` line and a `BOOT*B6` line (the start of a new session), then a heartbeat `STS` line every 5 s. Every protocol line ends in a checksum, `*HH` ([product.md](product.md#uart-protocol-the-contract-between-the-boards)).
-4. Open and close the Lid (move the magnet). You'll see lines like `STS,EMPTY,LID_OPEN*01`. Once the session is open (step 5), each Lid cycle also sends an Event, e.g. `EVT,1,OPENED_EMPTY*CE`.
-5. With no ESP32 wired, nothing ACKs, so the STM32 resends `BOOT` every 1 s and sends no `EVT` at all: Events wait in the outbox. After 8 Lid cycles the outbox is full, and from the 9th on you'll see `# Outbox full: dropped Event N` for each new one. To ACK by hand, connect a 3.3 V USB-serial adapter to USART1: D8 (PA9, TX) → adapter RX, D2 (PA10, RX) ← adapter TX, and a shared GND. Open the adapter's port at 115200 8N1 and set the terminal to send **CR+LF** on Enter (PuTTY and Tera Term send only CR by default, and the STM32 ends a line only at the LF: in Tera Term, Setup → Terminal → New-line Transmit: CR+LF; in PuTTY, type Ctrl+J after each line instead of Enter). Then type `ACK,0*73` and Enter (the STM32 drops a line without its checksum, so plain `ACK,0` does nothing, and the debug log shows `# dropped line`). The debug log says `# Session open`, `BOOT` stops, and the oldest waiting Event (`EVT,<n>,...`; `n` is 1 unless the outbox was full and dropped earlier ones) is sent, then resent every 1 s until you type its ACK (`ACK,1*6E`, `ACK,2*49`, `ACK,3*54`; product.md lists more and how to work one out), and so on. Or wire the ESP32, which ACKs by itself. The ST-LINK port above can't take ACKs: it only shows the mirror, and the STM32 never reads its input.
+3. Press the black RESET button. You'll see a boot line starting with `#` (only on this port, never sent to the ESP32), then, about 2 s later (with the Lid closed; if it's open, the first STS comes once it closes and settles), the first `STS,...` line and a `BOOT*;6` line (the start of a new session), then a heartbeat `STS` line every 5 s. Every protocol line ends in a checksum, `*cc`: two characters from `0` to `9` and `:;<=>?` ([product.md](product.md#uart-protocol-the-contract-between-the-boards)).
+4. Open and close the Lid (move the magnet). You'll see lines like `STS,EMPTY,LID_OPEN*01`. Once the session is open (step 5), each Lid cycle also sends an Event, e.g. `EVT,1,OPENED_EMPTY*<>`.
+5. With no ESP32 wired, nothing ACKs, so the STM32 resends `BOOT` every 1 s and sends no `EVT` at all: Events wait in the outbox. After 8 Lid cycles the outbox is full, and from the 9th on you'll see `# Outbox full: dropped Event N` for each new one. To ACK by hand, connect a 3.3 V USB-serial adapter to USART1: D8 (PA9, TX) → adapter RX, D2 (PA10, RX) ← adapter TX, and a shared GND. Open the adapter's port at 115200 8N1 and set the terminal to send **CR+LF** on Enter (PuTTY and Tera Term send only CR by default, and the STM32 ends a line only at the LF: in Tera Term, Setup → Terminal → New-line Transmit: CR+LF; in PuTTY, type Ctrl+J after each line instead of Enter). Then type `ACK,0*73` and Enter (the STM32 drops a line without its checksum, so plain `ACK,0` does nothing, and the debug log shows `# dropped line`). The debug log says `# Session open`, `BOOT` stops, and the oldest waiting Event (`EVT,<n>,...`; `n` is 1 unless the outbox was full and dropped earlier ones) is sent, then resent every 1 s until you type its ACK (`ACK,1*6>`, `ACK,2*49`, `ACK,3*54`; product.md lists more and how to work one out), and so on. Or wire the ESP32, which ACKs by itself. The ST-LINK port above can't take ACKs: it only shows the mirror, and the STM32 never reads its input.
 
 ## 5. Working on the ESP32 (PlatformIO)
 
@@ -139,7 +139,7 @@ The STM32 prints every line it sends to the ESP32 over the USB cable too (see th
 
 ### Set up your secrets (one-time)
 
-The ESP32 needs the WiFi password, Firebase login and Telegram token. These are **never committed**, because the repo is public.
+The ESP32 needs the WiFi password, NETPIE Device credentials and Telegram token. These are **never committed**, because the repo is public.
 
 ```bash
 cp esp32/include/secrets.example.h esp32/include/secrets.h
@@ -157,6 +157,8 @@ The buttons are in the blue PlatformIO bar at the bottom of VS Code:
 | → | Upload to the board | Upload |
 | 🔌 | Serial monitor (115200) | Serial Monitor |
 
+**Flash both boards from the same commit.** If the line protocol changed (as when the checksum moved from hex to `0`–`?` in #32), a board on the old firmware drops every line from a board on the new one: `BOOT` is resent forever and the STM32's outbox fills.
+
 If the upload fails with "no serial port" or "failed to connect":
 - Use a USB **data** cable; some cables only charge.
 - Hold the **BOOT** button, press and release **RST**, then release **BOOT**. Then upload again.
@@ -164,17 +166,13 @@ If the upload fails with "no serial port" or "failed to connect":
 
 ### Test the ESP32 without the STM32
 
-You can pretend to be the STM32. Open the serial monitor and type protocol lines, e.g. `STS,OCCUPIED,LID_CLOSED` or `EVT,1,DELIVERED`, and watch the Dashboard and Telegram react. Typed lines here need no checksum (the STM32's lines always carry one), and the replies come back with one, e.g. `ACK,1*6E`. The line format is in [product.md](product.md#uart-protocol-the-contract-between-the-boards).
+You can pretend to be the STM32. Open the serial monitor and type protocol lines, e.g. `STS,OCCUPIED,LID_CLOSED` or `EVT,1,DELIVERED`, and watch the Dashboard and Telegram react. Typed lines here need no checksum (the STM32's lines always carry one), and the replies come back with one, e.g. `ACK,1*6>`. The line format is in [product.md](product.md#uart-protocol-the-contract-between-the-boards).
 
-## 6. Working on the Dashboard (Firebase)
+## 6. Working on the Dashboard (NETPIE Freeboard)
 
-```bash
-cd cloud
-firebase login            # one-time, opens the browser
-firebase deploy           # publishes the Dashboard page + database rules
-```
+The Dashboard is a Freeboard in the NETPIE portal: no code and nothing to install. Follow [docs/guides/dashboard.md](docs/guides/dashboard.md). After changing it, export it (Freeboard's **Export** button) and commit the file as `cloud/freeboard.json`, so it can be rebuilt if the portal copy is lost.
 
-You need to be added to the Firebase project first. Ask the code owner.
+You need to be added to the NETPIE project first. Ask the code owner.
 
 ## 7. Running the PC tests
 

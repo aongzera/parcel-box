@@ -1,7 +1,7 @@
 /*
  * The ESP32's offline Event queue: holds each Event the STM32 sends, with
  * the time it arrived, until it has been uploaded to the cloud, so Events
- * that happen while WiFi or Firebase is down reach the Owner in order and
+ * that happen while WiFi or NETPIE is down reach the Owner in order and
  * with their real times once the connection is back (product.md section 4,
  * "Without WiFi", and section 5).
  *
@@ -32,20 +32,18 @@
  * calls on_event, and the queue never talks to the STM32, so the STM32's
  * outbox keeps moving while the ESP32 is offline.
  *
- * Note for #23 (the real Firebase write): upload() runs inside the main
+ * Note for #8 (the real NETPIE write): upload() runs inside the main
  * loop, so while it runs no UART bytes are read (the UART driver buffers
  * them). Keep each write short, with a timeout well under a second, or
  * make it asynchronous. If it becomes asynchronous, the Event being
  * uploaded must not be dropped by a full queue, and only one may be in
  * flight at a time, to keep the order.
  *
- * Also for #23, duplicates: a write that is stored but times out (its
- * reply is lost) returns false, so the same Event is uploaded again and
- * stored twice. To avoid that, give each queued Event a key made once,
- * before its first try (e.g. a Firebase push key generated on the ESP32),
- * and write to that key, so a retry overwrites instead of adding. Or
- * accept rare duplicates in the Event log. The seq is not a unique key:
- * it restarts at 1 after every BOOT (each STM32 reset).
+ * Also for #8, duplicates: a write that is stored but reported as failed
+ * is uploaded again. The NETPIE write (product.md section 5) sends the
+ * whole recent-Events text each time, built once per Event, so a retry
+ * writes the same text again instead of adding a second copy. The seq is
+ * not a unique key: it restarts at 1 after every BOOT (each STM32 reset).
  */
 #ifndef EVENT_QUEUE_H
 #define EVENT_QUEUE_H

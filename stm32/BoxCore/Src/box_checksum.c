@@ -19,30 +19,23 @@ static unsigned crc_of(const char *text, size_t length)
     return crc;
 }
 
-/* The value of one hex digit, either case, or -1. */
-static int hex_value(char c)
+/* The value of one check character, "0" to "?" (0x30 + 0 to 15), or -1. */
+static int check_value(char c)
 {
-    if (c >= '0' && c <= '9') {
+    if (c >= '0' && c <= '?') {
         return c - '0';
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
     }
     return -1;
 }
 
 void box_checksum_append(char *line)
 {
-    static const char hex[] = "0123456789ABCDEF";
     size_t length = strlen(line);
     unsigned sum = crc_of(line, length);
 
     line[length++] = '*';
-    line[length++] = hex[sum >> 4];
-    line[length++] = hex[sum & 0x0Fu];
+    line[length++] = (char)('0' + (sum >> 4));
+    line[length++] = (char)('0' + (sum & 0x0Fu));
     line[length++] = '\n';
     line[length] = '\0';
 }
@@ -58,8 +51,8 @@ bool box_checksum_check(const char *line, size_t *body_length)
         return false;
     }
     star = length - 3u;
-    high = hex_value(line[star + 1u]);
-    low = hex_value(line[star + 2u]);
+    high = check_value(line[star + 1u]);
+    low = check_value(line[star + 2u]);
     if (high < 0 || low < 0 || (unsigned)(high * 16 + low) != crc_of(line, star)) {
         return false;
     }

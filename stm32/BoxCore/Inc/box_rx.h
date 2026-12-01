@@ -12,14 +12,13 @@
  *   3. box_rx_lost() wherever bytes were lost (receive buffer full, UART
  *      overrun, framing or noise error), at that point in the byte stream.
  *
- * Every line ends in its checksum, `<body>*HH` (box_checksum.h; upper- or
- * lowercase hex is fine).
+ * Every line ends in its checksum, `<body>*cc` (box_checksum.h).
  *
  * What comes out:
  *   on_line(line)  every complete line, as received with its checksum but
  *       without its "\r\n" or "\n", for the debug mirror. Unknown lines
  *       come out here too; they are otherwise ignored.
- *   on_ack(seq)    for each well-formed `ACK,<seq>*HH` line, after its
+ *   on_ack(seq)    for each well-formed `ACK,<seq>*cc` line, after its
  *       on_line. <seq> is 1 to 10 decimal digits, at most 4294967295, and
  *       only the checksum follows it.
  *   on_dropped()   for each line dropped whole, with no other output: one
@@ -38,7 +37,7 @@
 #include <stdint.h>
 
 /* The longest line kept, not counting its "\r\n". Every line the ESP32 sends
- * (product.md section 5) is far shorter: the longest, "ACK,4294967295*HH",
+ * (product.md section 5) is far shorter: the longest, "ACK,4294967295*cc",
  * is 17. */
 #define BOX_RX_LINE_MAX 32
 

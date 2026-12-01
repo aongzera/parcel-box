@@ -70,7 +70,7 @@ static void test_a_box_status_change_writes_one_sts_line(void)
     box_lines_on_box_status_changed(&rig.lines, status(false, false), 2000);
 
     CHECK_EQ_INT(1, rig.recorder.count);
-    CHECK_LINE(&rig, 0, "STS,EMPTY,LID_CLOSED*A5\n");
+    CHECK_LINE(&rig, 0, "STS,EMPTY,LID_CLOSED*:5\n");
 }
 
 static void test_sts_lines_name_every_box_status(void)
@@ -84,7 +84,7 @@ static void test_sts_lines_name_every_box_status(void)
 
     CHECK_EQ_INT(3, rig.recorder.count);
     CHECK_LINE(&rig, 0, "STS,EMPTY,LID_OPEN*01\n");
-    CHECK_LINE(&rig, 1, "STS,OCCUPIED,LID_OPEN*5B\n");
+    CHECK_LINE(&rig, 1, "STS,OCCUPIED,LID_OPEN*5;\n");
     CHECK_LINE(&rig, 2, "STS,OCCUPIED,LID_CLOSED*39\n");
 }
 
@@ -102,12 +102,12 @@ static void check_event_line(int line_no, uint32_t seq, BoxEvent event, const ch
 
 /* The checksums in these tests were worked out with an independent Python
  * script: the CRC-8 (polynomial 0x1D, initial value 0x00) of every byte
- * before the "*", in two uppercase hex digits. */
+ * before the "*", each half written as 0x30 + its value, "0" to "?". */
 static void test_an_evt_line_holds_the_given_sequence_number_and_outcome_name(void)
 {
-    check_event_line(__LINE__, 1, BOX_EVENT_DELIVERED, "EVT,1,DELIVERED*4E\n");
-    check_event_line(__LINE__, 2, BOX_EVENT_OPENED_OCCUPIED, "EVT,2,OPENED_OCCUPIED*BF\n");
-    check_event_line(__LINE__, 3, BOX_EVENT_COLLECTED, "EVT,3,COLLECTED*8A\n");
+    check_event_line(__LINE__, 1, BOX_EVENT_DELIVERED, "EVT,1,DELIVERED*4>\n");
+    check_event_line(__LINE__, 2, BOX_EVENT_OPENED_OCCUPIED, "EVT,2,OPENED_OCCUPIED*;?\n");
+    check_event_line(__LINE__, 3, BOX_EVENT_COLLECTED, "EVT,3,COLLECTED*8:\n");
     check_event_line(__LINE__, 4, BOX_EVENT_OPENED_EMPTY, "EVT,4,OPENED_EMPTY*71\n");
 }
 
@@ -232,9 +232,9 @@ static void test_wired_to_the_core_a_delivery_writes_only_its_box_status_lines(v
 
     /* The Event goes to the Event sender (box_sender), not to box_lines. */
     CHECK_EQ_INT(4, rig.recorder.count);
-    CHECK_LINE(&rig, 0, "STS,EMPTY,LID_CLOSED*A5\n");
+    CHECK_LINE(&rig, 0, "STS,EMPTY,LID_CLOSED*:5\n");
     CHECK_LINE(&rig, 1, "STS,EMPTY,LID_OPEN*01\n");
-    CHECK_LINE(&rig, 2, "STS,EMPTY,LID_CLOSED*A5\n");
+    CHECK_LINE(&rig, 2, "STS,EMPTY,LID_CLOSED*:5\n");
     CHECK_LINE(&rig, 3, "STS,OCCUPIED,LID_CLOSED*39\n");
 }
 

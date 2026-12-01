@@ -21,7 +21,7 @@ static const char *const outcome_names[] = {
 };
 #define OUTCOME_COUNT (sizeof outcome_names / sizeof outcome_names[0])
 
-/* --- Checksums: `<body>*HH`, HH the CRC-8 of <body> ------------------ */
+/* --- Checksums: `<body>*cc`, cc the CRC-8 of <body> ------------------ */
 
 /* CRC-8, polynomial 0x1D (x^8 + x^4 + x^3 + x^2 + 1), initial value 0x00,
  * most significant bit first, no final XOR. The STM32's box_checksum.c has
@@ -40,24 +40,18 @@ static unsigned crc_of(const char *text, size_t length)
     return crc;
 }
 
-/* The value of one hex digit, either case, or -1. */
-static int hex_value(char c)
+/* The value of one check character, "0" to "?" (0x30 + 0 to 15), or -1. */
+static int check_value(char c)
 {
-    if (c >= '0' && c <= '9') {
+    if (c >= '0' && c <= '?') {
         return c - '0';
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
     }
     return -1;
 }
 
-/* True if `line` (`length` characters) ends in a "*" and two hex digits
- * that match the CRC-8 of every byte before that "*"; then `*body_length`
- * is the length of that body. */
+/* True if `line` (`length` characters) ends in a "*" and two check
+ * characters that match the CRC-8 of every byte before that "*"; then
+ * `*body_length` is the length of that body. */
 static bool checksum_ok(const char *line, size_t length, size_t *body_length)
 {
     size_t star;
@@ -68,8 +62,8 @@ static bool checksum_ok(const char *line, size_t length, size_t *body_length)
         return false;
     }
     star = length - 3u;
-    high = hex_value(line[star + 1u]);
-    low = hex_value(line[star + 2u]);
+    high = check_value(line[star + 1u]);
+    low = check_value(line[star + 2u]);
     if (high < 0 || low < 0 || (unsigned)(high * 16 + low) != crc_of(line, star)) {
         return false;
     }
@@ -77,13 +71,14 @@ static bool checksum_ok(const char *line, size_t length, size_t *body_length)
     return true;
 }
 
-/* Send `ACK,<seq>*HH\n`. */
+/* Send `ACK,<seq>*cc\n`. */
 static void reply_ack(BridgeLink *link, uint32_t seq)
 {
     char ack[BRIDGE_LINK_REPLY_MAX];
     int length = snprintf(ack, sizeof ack, "ACK,%lu", (unsigned long)seq);
-    snprintf(ack + length, sizeof ack - (size_t)length, "*%02X\n",
-             crc_of(ack, (size_t)length));
+    unsigned crc = crc_of(ack, (size_t)length);
+    snprintf(ack + length, sizeof ack - (size_t)length, "*%c%c\n",
+             (char)('0' + (crc >> 4)), (char)('0' + (crc & 0x0Fu)));
     if (link->outputs.write_line != NULL) {
         link->outputs.write_line(link->outputs.context, ack);
     }
