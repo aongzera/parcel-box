@@ -27,7 +27,10 @@
  *                   WiFi is connected; otherwise it waits in the queue.
  *   # Queue full: dropped Event <seq>
  *                   the queue was full, so its oldest Event was dropped
- *   # forward STS,...  a changed Box status, to forward
+ *   # NETPIE connected / # NETPIE disconnected / # NETPIE connect failed (rc=n)
+ *   # NETPIE shadow {"data":{...}}
+ *                   a Box status or lastSeenAt update written to the NETPIE
+ *                   Device Shadow (@shadow/data/update)
  *   # WiFi connected / # WiFi disconnected
  *
  * A UART receive error on the STM32 link drops every line from the STM32
@@ -38,17 +41,17 @@
  * a lost byte on its own: "EVT,90,DELIVERED" and "EVT,9,DELIVERED" have
  * the same CRC. The STM32 resends what matters.
  *
- * WiFi and NTP start in setup() without waiting for either, and reconnect
- * by themselves. The ACKs never wait for them: bridge_link ACKs each EVT
- * before handing it on, and the queue never talks to the STM32, so the
- * STM32's outbox keeps moving while the ESP32 is offline.
+ * WiFi, NTP and NETPIE MQTT start without waiting and reconnect by
+ * themselves on a non-blocking timer. The ACKs never wait for them:
+ * bridge_link ACKs each EVT before handing it on, and neither the queue
+ * nor the Shadow sync talks to the STM32, so the STM32's outbox keeps
+ * moving while the ESP32 is offline.
  *
- * The upload is a stub until #8 (NETPIE): it only prints the
- * "# upload ..." line, and succeeds only while WiFi is connected. Box
- * status forwarding is a stub too, until #23: it only prints
- * "# forward STS,...".
+ * The Event upload is a stub until #8 (NETPIE): it only prints the
+ * "# upload ..." line, and succeeds only while WiFi is connected.
  */
 #include <Arduino.h>
+#include <PubSubClient.h>
 #include <WiFi.h>
 
 #include <atomic>
@@ -58,6 +61,7 @@
 #include "event_queue.h"
 #include "event_time.h"
 #include "secrets.h"
+#include "shadow_status.h"
 
 /* UART1 to the STM32, 115200 8N1 (docs/pinmap.md). */
 static const int STM32_RX_PIN = 18;   /* from Nucleo D8 (PA9, TX) */
@@ -93,10 +97,23 @@ static void pass_on_stm32_receive_error()
     }
 }
 
-/* The last Box status printed. Only a change is printed; #23 must still
- * update last-seen on every STS (heartbeat). */
-static bool status_known = false;
-static BridgeStatus last_status;
+/* NETPIE 2020 MQTT broker (product.md section 5, ADR 0003). Short TCP and
+ * socket timeouts keep a dead broker or half-up WiFi from stalling the UART
+ * loop for long, so ACKs keep flowing to the STM32. */
+static const char *NETPIE_HOST = "mqtt.netpie.io";
+static const uint16_t NETPIE_PORT = 1883;
+static const uint32_t NETPIE_TCP_CONNECT_TIMEOUT_MS = 2000;
+static const uint16_t NETPIE_SOCKET_TIMEOUT_S = 2;
+static const uint32_t NETPIE_RECONNECT_INTERVAL_MS = 5000;
+
+static WiFiClient netpie_tcp;
+static PubSubClient mqtt(netpie_tcp);
+static bool mqtt_was_connected = false;
+static bool mqtt_reconnect_waiting = false;
+static uint32_t mqtt_last_attempt_ms = 0;
+
+/* Box status and lastSeenAt sync to NETPIE's Device Shadow (lib/shadow_status). */
+static ShadowStatus shadow_status;
 
 static void reply_to_stm32(void *, const char *line)
 {
@@ -177,17 +194,76 @@ static void report_wifi_changes()
     }
 }
 
-static void print_status_if_changed(void *, BridgeStatus status)
+static bool publish_shadow_status(void *, const char *payload)
 {
-    if (status_known && status.occupied == last_status.occupied &&
-        status.lid_open == last_status.lid_open) {
-        return;   /* a heartbeat */
+    if (!mqtt.connected()) {
+        return false;
     }
-    status_known = true;
-    last_status = status;
-    Serial.printf("# forward STS,%s,%s\n",
-                  status.occupied ? "OCCUPIED" : "EMPTY",
-                  status.lid_open ? "LID_OPEN" : "LID_CLOSED");
+    if (!mqtt.publish(SHADOW_UPDATE_TOPIC, payload)) {
+        Serial.println("# NETPIE shadow publish failed");
+        return false;
+    }
+    Serial.printf("# NETPIE shadow %s\n", payload);
+    return true;
+}
+
+static void forward_status(void *, BridgeStatus status)
+{
+    shadow_status_on_sts(&shadow_status, status, (uint32_t)millis());
+}
+
+/* Keep the MQTT connection to NETPIE alive without blocking when WiFi or
+ * the broker is down. Reconnect attempts wait NETPIE_RECONNECT_INTERVAL_MS
+ * after a failure or unexpected drop, and fire at once when WiFi comes back. */
+static void maintain_mqtt(uint32_t now_ms)
+{
+    if (WiFi.status() != WL_CONNECTED) {
+        if (mqtt_was_connected) {
+            mqtt_was_connected = false;
+            netpie_tcp.stop();
+            Serial.println("# NETPIE disconnected");
+        }
+        mqtt_reconnect_waiting = false;
+        return;
+    }
+
+    if (mqtt.connected()) {
+        mqtt.loop();
+        if (!mqtt.connected()) {
+            mqtt_was_connected = false;
+            mqtt_reconnect_waiting = true;
+            /* Stamp after mqtt.loop() returns so a socket timeout doesn't
+             * eat into the reconnect backoff window. */
+            mqtt_last_attempt_ms = (uint32_t)millis();
+            Serial.println("# NETPIE disconnected");
+        }
+        return;
+    }
+
+    if (mqtt_was_connected) {
+        mqtt_was_connected = false;
+        mqtt_reconnect_waiting = true;
+        mqtt_last_attempt_ms = now_ms;
+        Serial.println("# NETPIE disconnected");
+    }
+
+    if (mqtt_reconnect_waiting &&
+        (uint32_t)(now_ms - mqtt_last_attempt_ms) < NETPIE_RECONNECT_INTERVAL_MS) {
+        return;
+    }
+
+    if (mqtt.connect(NETPIE_CLIENT_ID, NETPIE_TOKEN, NETPIE_SECRET)) {
+        mqtt_was_connected = true;
+        mqtt_reconnect_waiting = false;
+        Serial.println("# NETPIE connected");
+        shadow_status_on_connect(&shadow_status);
+    } else {
+        /* Stamp after mqtt.connect() returns so a slow DNS or TCP timeout
+         * never shrinks or skips the 5 s window for UART reads and ACKs. */
+        mqtt_last_attempt_ms = (uint32_t)millis();
+        mqtt_reconnect_waiting = true;
+        Serial.printf("# NETPIE connect failed (rc=%d)\n", mqtt.state());
+    }
 }
 
 void setup()
@@ -195,17 +271,27 @@ void setup()
     BridgeLinkOutputs from_stm32 = {};
     BridgeLinkOutputs from_usb = {};
     EventQueueOutputs queue_outputs = {};
+    ShadowStatusOutputs shadow_outputs = {};
 
     Serial.begin(LINK_BAUD);
     Serial1.begin(LINK_BAUD, SERIAL_8N1, STM32_RX_PIN, STM32_TX_PIN);
     Serial1.onReceiveError(note_stm32_receive_error);
 
     /* Neither waits: WiFi connects, and NTP syncs, in the background. Until
-     * NTP syncs, Events are stamped "unknown" (lib/event_queue/event_time.h). */
+     * NTP syncs, Events are stamped "unknown" (lib/event_queue/event_time.h)
+     * and lastSeenAt is not written (lib/shadow_status/shadow_status.h). */
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     configTime(0, 0, "pool.ntp.org", "time.google.com");   /* UTC */
+
+    netpie_tcp.setConnectionTimeout(NETPIE_TCP_CONNECT_TIMEOUT_MS);
+    mqtt.setServer(NETPIE_HOST, NETPIE_PORT);
+    mqtt.setSocketTimeout(NETPIE_SOCKET_TIMEOUT_S);
+
+    shadow_outputs.clock_s = read_clock;
+    shadow_outputs.publish = publish_shadow_status;
+    shadow_status_init(&shadow_status, shadow_outputs);
 
     queue_outputs.clock_s = read_clock;
     queue_outputs.upload = upload_event;
@@ -214,14 +300,14 @@ void setup()
 
     from_stm32.write_line = reply_to_stm32;
     from_stm32.on_event = queue_event;
-    from_stm32.on_status = print_status_if_changed;
+    from_stm32.on_status = forward_status;
     from_stm32.on_line = mirror_stm32_line;
     from_stm32.on_dropped = report_dropped_line;
     bridge_link_init(&stm32_link, from_stm32);
 
     from_usb.write_line = reply_to_usb;
     from_usb.on_event = queue_event;   /* typed Events join the same queue */
-    from_usb.on_status = print_status_if_changed;
+    from_usb.on_status = forward_status;
     from_usb.on_dropped = report_dropped_line;
     bridge_link_init(&usb_link, from_usb);
     /* Typed lines only: the STM32 link always needs the checksum. */
@@ -252,6 +338,10 @@ void loop()
         bridge_link_feed(&usb_link, (uint8_t)Serial.read());
     }
     report_wifi_changes();
+    maintain_mqtt((uint32_t)millis());
+    /* Re-read millis() after maintain_mqtt() so a blocking connect/loop
+     * doesn't pass a stale timestamp to the Shadow throttle or retry timers. */
+    shadow_status_tick(&shadow_status, (uint32_t)millis());
     /* At most one upload per pass, so the UART is read again soon. */
-    event_queue_tick(&event_queue, millis());
+    event_queue_tick(&event_queue, (uint32_t)millis());
 }

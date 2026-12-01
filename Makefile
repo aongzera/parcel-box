@@ -19,19 +19,22 @@ EXE     := .exe
 endif
 TESTBINS := $(patsubst $(CORE)/Tests/%.c,build/%$(EXE),$(SUITES))
 
-# The ESP32's pure C libraries: the board link (bridge_link) and the
-# offline Event queue (event_queue). Their tests share the harness above,
-# link every ESP32 library, and build into build/esp32/, so a suite can't
-# collide with a BoxCore one.
-LINK         := esp32/lib/bridge_link
-QUEUE        := esp32/lib/event_queue
-LINK_SRCS    := $(wildcard $(LINK)/src/*.c) $(wildcard $(QUEUE)/src/*.c)
-LINK_HDRS    := $(wildcard $(LINK)/src/*.h) $(wildcard $(QUEUE)/src/*.h) $(CORE)/Tests/test_harness.h
-LINK_SUITES  := $(wildcard $(LINK)/tests/test_*.c)
-QUEUE_SUITES := $(wildcard $(QUEUE)/tests/test_*.c)
-TESTBINS     += $(patsubst $(LINK)/tests/%.c,build/esp32/%$(EXE),$(LINK_SUITES))
-TESTBINS     += $(patsubst $(QUEUE)/tests/%.c,build/esp32/%$(EXE),$(QUEUE_SUITES))
-ESP32_INCS   := -I$(LINK)/src -I$(QUEUE)/src -I$(CORE)/Tests
+# The ESP32's pure C libraries: the board link (bridge_link), the offline
+# Event queue (event_queue) and the NETPIE Shadow status sync (shadow_status).
+# Their tests share the harness above, link every ESP32 library, and build
+# into build/esp32/, so a suite can't collide with a BoxCore one.
+LINK          := esp32/lib/bridge_link
+QUEUE         := esp32/lib/event_queue
+SHADOW        := esp32/lib/shadow_status
+LINK_SRCS     := $(wildcard $(LINK)/src/*.c) $(wildcard $(QUEUE)/src/*.c) $(wildcard $(SHADOW)/src/*.c)
+LINK_HDRS     := $(wildcard $(LINK)/src/*.h) $(wildcard $(QUEUE)/src/*.h) $(wildcard $(SHADOW)/src/*.h) $(CORE)/Tests/test_harness.h
+LINK_SUITES   := $(wildcard $(LINK)/tests/test_*.c)
+QUEUE_SUITES  := $(wildcard $(QUEUE)/tests/test_*.c)
+SHADOW_SUITES := $(wildcard $(SHADOW)/tests/test_*.c)
+TESTBINS      += $(patsubst $(LINK)/tests/%.c,build/esp32/%$(EXE),$(LINK_SUITES))
+TESTBINS      += $(patsubst $(QUEUE)/tests/%.c,build/esp32/%$(EXE),$(QUEUE_SUITES))
+TESTBINS      += $(patsubst $(SHADOW)/tests/%.c,build/esp32/%$(EXE),$(SHADOW_SUITES))
+ESP32_INCS    := -I$(LINK)/src -I$(QUEUE)/src -I$(SHADOW)/src -I$(CORE)/Tests
 
 # The contract suite also links the STM32's line writer, line reader, Event
 # sender and line checksum, so the two boards' ends of the UART protocol are
@@ -62,10 +65,14 @@ build/esp32/%$(EXE): $(LINK)/tests/%.c $(HARNESS) $(LINK_SRCS) $(LINK_HDRS)
 	mkdir -p build/esp32
 	$(CC) $(CFLAGS) $(ESP32_INCS) $(LINK_EXTRA_INCS) -o $@ $< $(HARNESS) $(LINK_SRCS) $(LINK_EXTRA_SRCS)
 
-# Both build/esp32/% rules build into the same folder, named after the test
+# All build/esp32/% rules build into the same folder, named after the test
 # file, so test file names must be unique across esp32/lib/*/tests (a
 # second test_x.c would never be built: the first rule that matches wins).
 build/esp32/%$(EXE): $(QUEUE)/tests/%.c $(HARNESS) $(LINK_SRCS) $(LINK_HDRS)
+	mkdir -p build/esp32
+	$(CC) $(CFLAGS) $(ESP32_INCS) -o $@ $< $(HARNESS) $(LINK_SRCS)
+
+build/esp32/%$(EXE): $(SHADOW)/tests/%.c $(HARNESS) $(LINK_SRCS) $(LINK_HDRS)
 	mkdir -p build/esp32
 	$(CC) $(CFLAGS) $(ESP32_INCS) -o $@ $< $(HARNESS) $(LINK_SRCS)
 
