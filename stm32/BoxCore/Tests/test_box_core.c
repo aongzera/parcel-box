@@ -869,6 +869,141 @@ static void test_the_nag_keeps_time_across_the_millisecond_wraparound(void)
     }
 }
 
+/* ---- Flickering IR sensor (KY-032) -------------------------------------- */
+
+/* Hold the Lid closed while the IR sensor flickers: `on_ticks` reading
+ * parcel_present, then `off_ticks` reading false, repeating for
+ * `duration_ms`. Ends with `off_ticks` so the final tick can be false. */
+static void hold_flickering_ir(Rig *rig, uint32_t duration_ms,
+                               uint32_t on_ticks, uint32_t off_ticks)
+{
+    uint32_t elapsed_ms = 0;
+    uint32_t cycle = on_ticks + off_ticks;
+    uint32_t tick = 0;
+    for (; elapsed_ms < duration_ms; elapsed_ms += TICK_MS, tick++) {
+        bool present = (tick % cycle) < on_ticks;
+        rig->now_ms += TICK_MS;
+        box_core_tick(&rig->core, rig->now_ms, readings(false, present));
+    }
+}
+
+/* A KY-032 on a dark or marginal parcel can flicker its output on and off
+ * (here only 10% on, and off on the final tick of the settle). It must still
+ * register as a Delivery and Occupied. */
+static void test_a_flickering_ir_sensor_during_the_settle_still_registers_delivery(void)
+{
+    Rig rig;
+    power_up(&rig, readings(false, false));
+    hold(&rig, readings(true, false), 1000);
+
+    /* 2 ticks on, 18 ticks off (10% duty cycle) for 2000 ms, then off on the
+     * tick that finishes the settle. */
+    hold_flickering_ir(&rig, BOX_SETTLE_TIME_MS, 2, 18);
+    hold(&rig, readings(false, false), TICK_MS);
+
+    CHECK_ONLY_EVENT(rig, BOX_EVENT_DELIVERED);
+    CHECK_EQ_INT(4, rig.recorder.status_count);
+    if (rig.recorder.status_count == 4) {
+        CHECK_STATUS(rig, 3, true, false);
+    }
+}
+
+/* Even a slow flicker (two brief 1-tick flashes spread across the sample
+ * window, off at the very end) registers as Occupied. */
+static void test_a_slowly_flickering_ir_sensor_still_registers_delivery(void)
+{
+    Rig rig;
+    power_up(&rig, readings(false, false));
+    hold(&rig, readings(true, false), 1000);
+
+    /* First half of settle: off. Second half: two 1-tick flashes separated
+     * by 400 ms, ending off. */
+    hold(&rig, readings(false, false), BOX_SETTLE_TIME_MS - BOX_IR_SAMPLE_WINDOW_MS + 100);
+    hold(&rig, readings(false, true), TICK_MS);
+    hold(&rig, readings(false, false), 400);
+    hold(&rig, readings(false, true), TICK_MS);
+    hold(&rig, readings(false, false), 1000);
+
+    CHECK_ONLY_EVENT(rig, BOX_EVENT_DELIVERED);
+}
+
+/* Flickering IR at power-up reports Occupied as the starting state, with no
+ * Event. */
+static void test_a_flickering_ir_sensor_at_power_up_reports_occupied(void)
+{
+    Rig rig;
+    boot(&rig, readings(false, false));
+    hold_flickering_ir(&rig, BOX_SETTLE_TIME_MS - TICK_MS, 1, 9);
+    hold(&rig, readings(false, false), TICK_MS);
+
+    CHECK_EQ_INT(0, rig.recorder.event_count);
+    CHECK_ONLY_STATUS(rig, true, false);
+}
+
+/* A single 1-tick stray IR glitch on an empty Box during the sample window
+ * is ignored so it doesn't cause a false Delivery. */
+static void test_a_single_ir_glitch_while_empty_is_ignored(void)
+{
+    Rig rig;
+    power_up(&rig, readings(false, false));
+    hold(&rig, readings(true, false), 1000);
+
+    hold(&rig, readings(false, false), BOX_SETTLE_TIME_MS - 300);
+    hold(&rig, readings(false, true), TICK_MS);     /* single stray glitch */
+    hold(&rig, readings(false, false), 1000);
+
+    CHECK_ONLY_EVENT(rig, BOX_EVENT_OPENED_EMPTY);
+}
+
+/* IR presence only before the sample window (e.g. motion right after the Lid
+ * closes) does not count once the Box is clear during the sample window. */
+static void test_ir_presence_only_before_the_sample_window_is_ignored(void)
+{
+    Rig rig;
+    power_up(&rig, readings(false, false));
+    hold(&rig, readings(true, false), 1000);
+
+    hold(&rig, readings(false, true), BOX_SETTLE_TIME_MS - BOX_IR_SAMPLE_WINDOW_MS);
+    hold(&rig, readings(false, false), BOX_IR_SAMPLE_WINDOW_MS + 500);
+
+    CHECK_ONLY_EVENT(rig, BOX_EVENT_OPENED_EMPTY);
+}
+
+/* Reopening the Lid during the IR sample window discards earlier IR samples:
+ * if the parcel is taken back out before the second close, the Lid cycle
+ * finishes as Opened while empty. */
+static void test_reopening_during_the_ir_sample_window_clears_earlier_samples(void)
+{
+    Rig rig;
+    power_up(&rig, readings(false, false));
+    hold(&rig, readings(true, false), 1000);
+
+    /* Close with parcel flickering into the sample window, then reopen and
+     * remove it before the settle completes. */
+    hold_flickering_ir(&rig, BOX_SETTLE_TIME_MS - 200, 3, 7);
+    hold(&rig, readings(true, true), 500);
+    hold(&rig, readings(false, false), BOX_SETTLE_TIME_MS + 500);
+
+    CHECK_ONLY_EVENT(rig, BOX_EVENT_OPENED_EMPTY);
+}
+
+/* Flickering IR sampling still works when HAL_GetTick() wraps around inside
+ * the settle window. */
+static void test_flickering_ir_sampling_works_across_millisecond_wraparound(void)
+{
+    Rig rig;
+    /* Power up (2000 ms) + open (1000 ms) + half settle (1000 ms) = 4000 ms,
+     * so the wrap falls right in the middle of the IR sample window. */
+    boot_at(&rig, readings(false, false), 0u - 4500u);
+    hold(&rig, readings(false, false), BOX_SETTLE_TIME_MS);
+    hold(&rig, readings(true, false), 1000);
+
+    hold_flickering_ir(&rig, BOX_SETTLE_TIME_MS, 2, 8);
+    hold(&rig, readings(false, false), TICK_MS);
+
+    CHECK_ONLY_EVENT(rig, BOX_EVENT_DELIVERED);
+}
+
 int main(void)
 {
     RUN_TEST(test_empty_box_lid_cycle_with_parcel_left_inside_is_one_delivery);
@@ -910,5 +1045,12 @@ int main(void)
     RUN_TEST(test_a_lid_open_at_boot_nags_once_past_the_threshold);
     RUN_TEST(test_the_delivery_beep_keeps_time_across_the_millisecond_wraparound);
     RUN_TEST(test_the_nag_keeps_time_across_the_millisecond_wraparound);
+    RUN_TEST(test_a_flickering_ir_sensor_during_the_settle_still_registers_delivery);
+    RUN_TEST(test_a_slowly_flickering_ir_sensor_still_registers_delivery);
+    RUN_TEST(test_a_flickering_ir_sensor_at_power_up_reports_occupied);
+    RUN_TEST(test_a_single_ir_glitch_while_empty_is_ignored);
+    RUN_TEST(test_ir_presence_only_before_the_sample_window_is_ignored);
+    RUN_TEST(test_reopening_during_the_ir_sample_window_clears_earlier_samples);
+    RUN_TEST(test_flickering_ir_sampling_works_across_millisecond_wraparound);
     return TEST_SUMMARY();
 }

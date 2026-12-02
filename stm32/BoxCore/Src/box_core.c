@@ -1,5 +1,30 @@
 #include "box_core.h"
 
+/* Compile-time check: the IR sample window must fit inside the settle and
+ * require at least one positive sample. */
+typedef char box_ir_window_must_fit_in_settle[
+    (BOX_IR_SAMPLE_WINDOW_MS <= BOX_SETTLE_TIME_MS &&
+     BOX_IR_PRESENT_MIN_SAMPLES >= 1u) ? 1 : -1];
+
+static void reset_ir_samples(BoxCore *core)
+{
+    core->ir_sample_count = 0;
+    core->ir_present_count = 0;
+}
+
+/* Decide Parcel presence from the samples collected during the settle
+ * window. When enough ticks were sampled, require BOX_IR_PRESENT_MIN_SAMPLES
+ * positive readings so a single stray glitch doesn't look like a parcel,
+ * while a flickering KY-032 still counts as Occupied. If fewer ticks arrived
+ * (e.g. a coarse tick interval), require all of them to be positive. */
+static bool ir_detected(const BoxCore *core)
+{
+    uint32_t needed = core->ir_sample_count < BOX_IR_PRESENT_MIN_SAMPLES
+                          ? core->ir_sample_count
+                          : BOX_IR_PRESENT_MIN_SAMPLES;
+    return needed > 0u && core->ir_present_count >= needed;
+}
+
 /* Power-up is treated as a Lid cycle already in progress whose "before"
  * state is unknown. It finishes like any other: once the raw Lid reading
  * has been closed for a full debounce and a full settle has passed (from
@@ -19,6 +44,7 @@ void box_core_init(BoxCore *core, BoxCoreOutputs outputs,
     core->settling = true;
     core->lid_closed_at_ms = now_ms;
     core->lid_opened_at_ms = now_ms;
+    reset_ir_samples(core);
     core->delivery_beeping = false;
     core->delivery_beep_at_ms = now_ms;
     core->buzzer_on = false;
@@ -111,10 +137,12 @@ static void update_buzzer(BoxCore *core, uint32_t now_ms)
     }
 }
 
-/* Parcel presence is read only when the settle ends, never while the Lid is
- * open, so a hand inside doesn't count. If the Lid reopens during the
- * settle, the Lid cycle isn't over: the settle restarts on the next close,
- * and `occupied` still holds the state from before the first open. */
+/* Parcel presence is sampled across the last BOX_IR_SAMPLE_WINDOW_MS of
+ * the settle while the Lid is stably closed, never while the Lid is open,
+ * so a hand inside doesn't count and a flickering IR sensor still counts as
+ * Occupied. If the Lid reopens during the settle, the Lid cycle isn't over:
+ * the settle and its IR samples restart on the next close, and `occupied`
+ * still holds the state from before the first open. */
 void box_core_tick(BoxCore *core, uint32_t now_ms, BoxReadings readings)
 {
     bool raw_stable;
@@ -135,22 +163,34 @@ void box_core_tick(BoxCore *core, uint32_t now_ms, BoxReadings readings)
         } else {
             core->lid_opened_at_ms = core->raw_lid_changed_at_ms;
         }
+        reset_ir_samples(core);
         core->lid_open = core->raw_lid_open;
         if (core->starting_state_known) {
             emit_box_status(core, now_ms);
         }
     }
 
-    /* Finish the settle only while the raw reading has been closed for a
-     * full debounce, the same test that makes a close count (so the
-     * debounced Lid is closed too). Anything less may be a reopen, bouncing
-     * or not, with a hand in the beam; if it was only a glitch, the settle
-     * finishes one debounce after it. In a normal settle the Lid has long
-     * been stable, so the timing is unchanged. */
-    if (core->settling && !core->raw_lid_open && raw_stable &&
-        (uint32_t)(now_ms - core->lid_closed_at_ms) >= BOX_SETTLE_TIME_MS) {
-        core->settling = false;
-        finish_lid_cycle(core, now_ms, readings.parcel_present);
+    /* Sample Parcel presence and finish the settle only while the raw
+     * reading has been closed for a full debounce, the same test that makes
+     * a close count (so the debounced Lid is closed too). Anything less may
+     * be a reopen, bouncing or not, with a hand in the beam; if it was only
+     * a glitch, sampling pauses and the settle finishes one debounce after
+     * it. In a normal settle the Lid has long been stable, so the timing is
+     * unchanged. */
+    if (core->settling && !core->raw_lid_open && raw_stable) {
+        uint32_t settled_for_ms = (uint32_t)(now_ms - core->lid_closed_at_ms);
+        if (settled_for_ms >= BOX_SETTLE_TIME_MS - BOX_IR_SAMPLE_WINDOW_MS) {
+            core->ir_sample_count++;
+            if (readings.parcel_present) {
+                core->ir_present_count++;
+            }
+        }
+        if (settled_for_ms >= BOX_SETTLE_TIME_MS) {
+            bool parcel_present = ir_detected(core);
+            core->settling = false;
+            reset_ir_samples(core);
+            finish_lid_cycle(core, now_ms, parcel_present);
+        }
     }
 
     update_buzzer(core, now_ms);

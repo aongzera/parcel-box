@@ -44,9 +44,20 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Time to wait after the Lid closes before sampling Parcel presence, so a
+/* Time to wait after the Lid closes before finishing a Lid cycle, so a
  * hand still inside or a parcel still settling doesn't count. */
 #define BOX_SETTLE_TIME_MS 2000u
+
+/* Final part of the settle during which Parcel presence is sampled on every
+ * closed tick. A KY-032 IR sensor on a dark or marginal parcel can flicker
+ * its output (and red LED) on and off; sampling across this window instead
+ * of a single tick lets a flickering sensor still register as Occupied. */
+#define BOX_IR_SAMPLE_WINDOW_MS 1000u
+
+/* Minimum number of ticks reading Parcel presence within the sample window
+ * to count the Box as Occupied. Filters out a single-tick electrical glitch
+ * while catching even a dimly or slowly flickering IR sensor. */
+#define BOX_IR_PRESENT_MIN_SAMPLES 2u
 
 /* How long the raw Lid reading must stay the same before the core accepts
  * it as a Lid open or close, so reed switch bounce or a wobble is ignored.
@@ -80,7 +91,8 @@ typedef struct {
 
 /* Raw sensor readings for one tick. The hardware adapter converts pin levels
  * to these meanings and does no filtering. The core debounces `lid_open`,
- * and reads `parcel_present` only once the settle after a close ends. */
+ * and samples `parcel_present` across the last BOX_IR_SAMPLE_WINDOW_MS of
+ * each settle so a flickering IR sensor still counts as Occupied. */
 typedef struct {
     bool lid_open;
     bool parcel_present;
@@ -120,6 +132,8 @@ typedef struct {
     bool settling;
     uint32_t lid_closed_at_ms;
     uint32_t lid_opened_at_ms;
+    uint32_t ir_sample_count;   /* closed ticks sampled in the current window */
+    uint32_t ir_present_count;  /* how many of those read parcel_present */
     bool delivery_beeping;
     uint32_t delivery_beep_at_ms;
     bool buzzer_on;             /* the last on_buzzer sent; starts off */
